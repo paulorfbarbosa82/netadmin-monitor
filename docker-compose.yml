@@ -1,0 +1,508 @@
+version: '3.8'
+
+services:
+  # ============================================================
+  # DATABASES
+  # ============================================================
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: netadmin-postgres
+    environment:
+      POSTGRES_DB: netadmin
+      POSTGRES_USER: netadmin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netadmin_dev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netadmin -d netadmin"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - netadmin-internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: netadmin-redis
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - netadmin-internal
+
+  # ============================================================
+  # MONITORING - ZABBIX (server + frontend + agent)
+  # ============================================================
+  zabbix-db:
+    image: postgres:16-alpine
+    container_name: zabbix-db
+    environment:
+      POSTGRES_DB: zabbix
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:-zabbix_dev}
+    volumes:
+      - zabbix_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - netadmin-internal
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0.10
+    container_name: zabbix-server
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:-zabbix_dev}
+      POSTGRES_DB: zabbix
+      ZBX_CACHESIZE: 128M
+      ZBX_HISTORYCACHESIZE: 64M
+      ZBX_HISTORYINDEXCACHESIZE: 32M
+      ZBX_TRENDCACHESIZE: 32M
+      ZBX_VALUECACHESIZE: 64M
+      ZBX_STARTPOLLERS: 20
+      ZBX_STARTDISCOVERERS: 5
+      ZBX_STARTPREPROCESSORS: 10
+      ZBX_STARTHTTPPOLLERS: 5
+      ZBX_STARTSNMPPOLLERS: 5
+      ZBX_STARTTRAFFICPOLLERS: 1
+      ZBX_STARTJAVAPOLLERS: 0
+      ZBX_STARTESCALATORS: 2
+      ZBX_STARTALERTERS: 3
+      ZBX_HOUSEKEEPINGFREQUENCY: 1
+      ZBX_MAXHOUSEKEEPERDELETE: 5000
+      ZBX_TIMEOUT: 10
+      ZBX_LOGLEVEL: 3
+    depends_on:
+      zabbix-db:
+        condition: service_healthy
+    ports:
+      - "10051:10051"
+    volumes:
+      - ./zabbix/alertscripts:/usr/lib/zabbix/alertscripts:ro
+      - ./zabbix/externalscripts:/usr/lib/zabbix/externalscripts:ro
+      - ./zabbix/mibs:/var/lib/zabbix/mibs:ro
+    networks:
+      - netadmin-internal
+      - netadmin-monitoring
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0.10
+    container_name: zabbix-web
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:-zabbix_dev}
+      POSTGRES_DB: zabbix
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_SERVER_PORT: 10051
+      PHP_TZ: America/Sao_Paulo
+      PHP_MEMORY_LIMIT: 256M
+      PHP_POST_MAX_SIZE: 16M
+      PHP_MAX_EXECUTION_TIME: 300
+      PHP_MAX_INPUT_TIME: 300
+      ZBX_API_LIMIT: 1000
+    depends_on:
+      zabbix-server:
+        condition: service_started
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./zabbix/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - netadmin-internal
+      - netadmin-frontend
+
+  zabbix-agent:
+    image: zabbix/zabbix-agent2:alpine-7.0.10
+    container_name: zabbix-agent
+    environment:
+      ZBX_HOSTNAME: netadmin-host
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_PASSIVE_ALLOW: "true"
+      ZBX_ACTIVE_ALLOW: "true"
+    privileged: true
+    pid: host
+    volumes:
+      - /:/host/root:ro
+      - /var/run:/var/run:ro
+    networks:
+      - netadmin-monitoring
+
+  # ============================================================
+  # CMDB / IPAM - NETBOX
+  # ============================================================
+  netbox-db:
+    image: postgres:16-alpine
+    container_name: netbox-db
+    environment:
+      POSTGRES_DB: netbox
+      POSTGRES_USER: netbox
+      POSTGRES_PASSWORD: ${NETBOX_DB_PASSWORD:-netbox_dev}
+    volumes:
+      - netbox_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netbox -d netbox"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - netadmin-internal
+
+  netbox-redis:
+    image: redis:7-alpine
+    container_name: netbox-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - netbox_redis_data:/data
+    networks:
+      - netadmin-internal
+
+  netbox:
+    image: netboxcommunity/netbox:v4.0.3
+    container_name: netbox
+    environment:
+      SUPERUSER_NAME: ${NETBOX_SUPERUSER:-admin}
+      SUPERUSER_EMAIL: ${NETBOX_SUPERUSER_EMAIL:-admin@netadmin.local}
+      SUPERUSER_PASSWORD: ${NETBOX_SUPERUSER_PASSWORD:-admin_dev}
+      ALLOWED_HOSTS: "*"
+      DB_HOST: netbox-db
+      DB_NAME: netbox
+      DB_USER: netbox
+      DB_PASSWORD: ${NETBOX_DB_PASSWORD:-netbox_dev}
+      REDIS_HOST: netbox-redis
+      REDIS_PORT: 6379
+      REDIS_DATABASE: 0
+      REDIS_CACHE_DATABASE: 1
+      SECRET_KEY: ${NETBOX_SECRET_KEY:-dev-secret-key-change-in-production-min-50-chars}
+      NAPALM_USERNAME: ${NAPALM_USERNAME:-}
+      NAPALM_PASSWORD: ${NAPALM_PASSWORD:-}
+      NAPALM_TIMEOUT: 30
+      NAPALM_ARGS: '{}'
+      MAINTENANCE_MODE: "False"
+      SKIP_SUPERUSER: "False"
+      SKIP_MIGRATIONS: "False"
+    depends_on:
+      netbox-db:
+        condition: service_healthy
+      netbox-redis:
+        condition: service_started
+    ports:
+      - "8000:8080"
+    volumes:
+      - netbox_media:/opt/netbox/netbox/media
+      - netbox_reports:/opt/netbox/netbox/reports
+      - netbox_scripts:/opt/netbox/netbox/scripts
+    networks:
+      - netadmin-internal
+      - netadmin-frontend
+
+  netbox-worker:
+    image: netboxcommunity/netbox:v4.0.3
+    container_name: netbox-worker
+    command: python manage.py rqworker
+    environment:
+      SUPERUSER_NAME: ${NETBOX_SUPERUSER:-admin}
+      SUPERUSER_EMAIL: ${NETBOX_SUPERUSER_EMAIL:-admin@netadmin.local}
+      SUPERUSER_PASSWORD: ${NETBOX_SUPERUSER_PASSWORD:-admin_dev}
+      ALLOWED_HOSTS: "*"
+      DB_HOST: netbox-db
+      DB_NAME: netbox
+      DB_USER: netbox
+      DB_PASSWORD: ${NETBOX_DB_PASSWORD:-netbox_dev}
+      REDIS_HOST: netbox-redis
+      REDIS_PORT: 6379
+      REDIS_DATABASE: 0
+      REDIS_CACHE_DATABASE: 1
+      SECRET_KEY: ${NETBOX_SECRET_KEY:-dev-secret-key-change-in-production-min-50-chars}
+    depends_on:
+      netbox-db:
+        condition: service_healthy
+      netbox-redis:
+        condition: service_started
+    volumes:
+      - netbox_media:/opt/netbox/netbox/media
+      - netbox_reports:/opt/netbox/netbox/reports
+      - netbox_scripts:/opt/netbox/netbox/scripts
+    networks:
+      - netadmin-internal
+
+  netbox-housekeeping:
+    image: netboxcommunity/netbox:v4.0.3
+    container_name: netbox-housekeeping
+    command: python manage.py housekeeping
+    environment:
+      DB_HOST: netbox-db
+      DB_NAME: netbox
+      DB_USER: netbox
+      DB_PASSWORD: ${NETBOX_DB_PASSWORD:-netbox_dev}
+      REDIS_HOST: netbox-redis
+      REDIS_PORT: 6379
+      SECRET_KEY: ${NETBOX_SECRET_KEY:-dev-secret-key-change-in-production-min-50-chars}
+    depends_on:
+      netbox-db:
+        condition: service_healthy
+    networks:
+      - netadmin-internal
+
+  # ============================================================
+  # APPLICATION BACKEND - FASTAPI
+  # ============================================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: netadmin-backend
+    environment:
+      # Database
+      DATABASE_URL: postgresql+asyncpg://netadmin:${POSTGRES_PASSWORD:-netadmin_dev}@postgres:5432/netadmin
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      # Zabbix
+      ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
+      ZABBIX_TOKEN: ${ZABBIX_API_TOKEN:-}
+      ZABBIX_USER: ${ZABBIX_API_USER:-Admin}
+      ZABBIX_PASS: ${ZABBIX_API_PASS:-zabbix}
+      # NetBox
+      NETBOX_URL: http://netbox:8000
+      NETBOX_TOKEN: ${NETBOX_API_TOKEN:-}
+      # MikroTik (defaults, override per device)
+      MIKROTIK_API_PORT: 443
+      MIKROTIK_SSH_PORT: 22
+      # Beesweb
+      BEESWEB_BASE_URL: ${BEESWEB_BASE_URL:-https://app.beesweb.com.br}
+      BEESWEB_API_URL: ${BEESWEB_API_URL:-}
+      BEESWEB_TOKEN: ${BEESWEB_TOKEN:-}
+      BEESWEB_READ_ONLY: "true"
+      # App
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8001
+      APP_DEBUG: "true"
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-dev-secret-change-in-production-min-32-chars}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      APP_CORS_ORIGINS: "http://localhost:3000,http://localhost:8080,http://localhost:8000"
+      # Logging
+      LOG_LEVEL: DEBUG
+      LOG_FORMAT: json
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      zabbix-web:
+        condition: service_started
+      netbox:
+        condition: service_started
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./backend:/app
+      - ./backend/app:/app/app
+    networks:
+      - netadmin-internal
+      - netadmin-frontend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
+
+  backend-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: netadmin-backend-worker
+    environment:
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-dev-secret-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql+asyncpg://netadmin:${POSTGRES_PASSWORD:-netadmin_dev}@postgres:5432/netadmin
+      REDIS_URL: redis://redis:6379/0
+      ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
+      ZABBIX_TOKEN: ${ZABBIX_API_TOKEN:-}
+      NETBOX_URL: http://netbox:8000
+      NETBOX_TOKEN: ${NETBOX_API_TOKEN:-}
+      MIKROTIK_API_PORT: 443
+      MIKROTIK_SSH_PORT: 22
+      BEESWEB_BASE_URL: ${BEESWEB_BASE_URL:-https://app.beesweb.com.br}
+      BEESWEB_READ_ONLY: "true"
+      APP_DEBUG: "true"
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - ./backend/app:/app/app
+    networks:
+      - netadmin-internal
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=4
+
+  backend-scheduler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: netadmin-backend-scheduler
+    environment:
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-dev-secret-change-in-production-min-32-chars}
+      DATABASE_URL: postgresql+asyncpg://netadmin:${POSTGRES_PASSWORD:-netadmin_dev}@postgres:5432/netadmin
+      REDIS_URL: redis://redis:6379/0
+      ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
+      ZABBIX_TOKEN: ${ZABBIX_API_TOKEN:-}
+      NETBOX_URL: http://netbox:8000
+      NETBOX_TOKEN: ${NETBOX_API_TOKEN:-}
+      APP_DEBUG: "true"
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - ./backend/app:/app/app
+    networks:
+      - netadmin-internal
+    command: celery -A app.tasks.celery_app beat --loglevel=info
+
+  # ============================================================
+  # FRONTEND - REACT + VITE
+  # ============================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: netadmin-frontend
+    environment:
+      VITE_API_URL: ""
+      VITE_PROXY_TARGET: http://backend:8001
+      VITE_PROXY_WS_TARGET: ws://backend:8001
+      VITE_WS_URL: ws://localhost:8001
+      VITE_ZABBIX_URL: http://localhost:8080
+      VITE_NETBOX_URL: http://localhost:8000
+      VITE_APP_TITLE: "NetAdmin Monitor"
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    networks:
+      - netadmin-frontend
+    command: npm run dev -- --host 0.0.0.0 --port 3000
+
+  # ============================================================
+  # REVERSE PROXY - TRAEFIK (optional, for production-like local)
+  # ============================================================
+  traefik:
+    image: traefik:v3.0
+    container_name: netadmin-traefik
+    command:
+      - "--api.dashboard=true"
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.le.acme.email=admin@local"
+      - "--certificatesresolvers.le.acme.storage=/letsencrypt/acme.json"
+      - "--certificatesresolvers.le.acme.tlschallenge=true"
+      - "--log.level=INFO"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8081:8080"  # Traefik dashboard
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/letsencrypt:/letsencrypt
+    networks:
+      - netadmin-frontend
+    profiles:
+      - proxy
+
+  # ============================================================
+  # GRAFANA (optional, for dashboards)
+  # ============================================================
+  grafana:
+    image: grafana/grafana:11.0
+    container_name: netadmin-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin_dev}
+      GF_INSTALL_PLUGINS: alexanderzobnin-zabbix-datasource,grafana-piechart-panel
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SERVER_ROOT_URL: http://localhost:3001
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3001:3000"
+    depends_on:
+      - zabbix-web
+    networks:
+      - netadmin-internal
+      - netadmin-frontend
+    profiles:
+      - monitoring
+
+  # ============================================================
+  # PORTAINER (optional container management UI)
+  # ============================================================
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: netadmin-portainer
+    command: -H unix:///var/run/docker.sock --bind-https=":9443" --admin-password-file /data/admin.pass
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - portainer_data:/data
+      - ./portainer/data/admin.pass:/data/admin.pass:ro
+    ports:
+      - "9443:9443"
+    networks:
+      - netadmin-internal
+    profiles:
+      - monitoring
+
+# ============================================================
+# VOLUMES
+# ============================================================
+volumes:
+  postgres_data:
+  redis_data:
+  zabbix_db_data:
+  netbox_db_data:
+  netbox_redis_data:
+  netbox_media:
+  netbox_reports:
+  netbox_scripts:
+  grafana_data:
+  portainer_data:
+
+# ============================================================
+# NETWORKS
+# ============================================================
+networks:
+  netadmin-internal:
+    driver: bridge
+    internal: false
+  netadmin-frontend:
+    driver: bridge
+  netadmin-monitoring:
+    driver: bridge

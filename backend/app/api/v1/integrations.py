@@ -1,0 +1,555 @@
+"""
+NetAdmin Monitor - Integrations API
+"""
+from typing import List, Optional
+from uuid import UUID
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db_session
+from app.models.integrations import (
+    Source, SyncJob, EntityMapping, BeeswebClient, MikroTikSession, OltOnu, TopologyLink,
+    IntegrationType, IntegrationStatus, SyncStatus, SyncTrigger
+)
+from app.models.inventory import Device
+from app.integrations.zabbix_client import ZabbixClient
+from app.integrations.netbox_client import NetBoxClient
+from app.integrations.mikrotik_client import MikroTikClient
+from app.integrations.beesweb_client import BeeswebClient as BeeswebAPIClient
+from app.integrations.olt_clients import OLTClientFactory
+
+router = APIRouter()
+
+
+# ============================================================
+# Schemas
+# ============================================================
+
+from pydantic import BaseModel, ConfigDict
+
+
+class SourceCreate(BaseModel):
+    name: str
+    slug: str
+    type: IntegrationType
+    base_url: Optional[str] = None
+    api_endpoint: Optional[str] = None
+    auth_type: str = "token"
+    credentials: dict = {}
+    config: dict = {}
+    sync_enabled: bool = True
+    sync_interval_minutes: int = 60
+
+
+class SourceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    
+    id: UUID
+    name: str
+    slug: str
+    type: IntegrationType
+    status: IntegrationStatus
+    sync_enabled: bool
+    last_sync: Optional[datetime]
+    last_sync_status: SyncStatus
+    created_at: datetime
+
+
+class SyncJobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    
+    id: UUID
+    source_id: UUID
+    job_type: str
+    trigger: SyncTrigger
+    status: SyncStatus
+    total_items: int
+    processed_items: int
+    created_items: int
+    updated_items: int
+    error_items: int
+    started_at: Optional[datetime]
+    completed_at: Optional[datetime]
+
+
+class BeeswebClientResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    
+    id: UUID
+    source_id: UUID
+    beesweb_client_id: int
+    name: Optional[str]
+    document: Optional[str]
+    contract_status: Optional[str]
+    connection_status: Optional[str]
+    pppoe_username: Optional[str]
+    onu_serial: Optional[str]
+
+
+# ============================================================
+# Routes - Sources
+# ============================================================
+
+@router.get("/sources", response_model=List[SourceResponse])
+async def list_sources(
+    type: Optional[IntegrationType] = None,
+    status: Optional[IntegrationStatus] = None,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """List integration sources."""
+    stmt = select(Source).order_by(Source.name)
+    if type:
+        stmt = stmt.where(Source.type == type)
+    if status:
+        stmt = stmt.where(Source.status == status)
+    result = await db.execute(stmt)
+    return [SourceResponse.model_validate(s) for s in result.scalars().all()]
+
+
+@router.post("/sources", response_model=SourceResponse, status_code=201)
+async def create_source(
+    source: SourceCreate,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Create integration source."""
+    db_source = Source(**source.model_dump())
+    db.add(db_source)
+    await db.commit()
+    await db.refresh(db_source)
+    return SourceResponse.model_validate(db_source)
+
+
+@router.get("/sources/{source_id}", response_model=SourceResponse)
+async def get_source(
+    source_id: UUID,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Get integration source."""
+    result = await db.execute(select(Source).where(Source.id == source_id))
+    source = result.scalar_one_or_none()
+    if not source:
+        raise HTTPException(404, "Source not found")
+    return SourceResponse.model_validate(source)
+
+
+@router.post("/sources/{source_id}/test")
+async def test_source_connection(
+    source_id: UUID,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Test connection to integration source."""
+    result = await db.execute(select(Source).where(Source.id == source_id))
+    source = result.scalar_one_or_none()
+    if not source:
+        raise HTTPException(404, "Source not found")
+        
+    try:
+        if source.type == IntegrationType.ZABBIX:
+            async with ZabbixClient(
+                url=source.base_url or source.api_endpoint,
+                token=source.credentials.get("token"),
+                user=source.credentials.get("user"),
+                password=source.credentials.get("password"),
+            ) as client:
+                await client.get_hosts(filter_={"host": "test"}, limit=1)
+                
+        elif source.type == IntegrationType.NETBOX:
+            async with NetBoxClient(
+                url=source.base_url,
+                token=source.credentials.get("token"),
+            ) as client:
+                client.get_version()
+                
+        elif source.type == IntegrationType.MIKROTIK:
+            async with MikroTikClient(
+                host=source.base_url.replace("https://", "").replace("http://", "").split(":")[0],
+                username=source.credentials.get("username", "admin"),
+                password=source.credentials.get("password"),
+            ) as client:
+                await client.get_system_resource()
+                
+        elif source.type == IntegrationType.BEESWEB:
+            async with BeeswebAPIClient(
+                base_url=source.base_url,
+                api_url=source.api_endpoint,
+                token=source.credentials.get("token"),
+            ) as client:
+                await client.get_online_clients()
+                
+        else:
+            return {"status": "unknown_type", "message": f"No test implemented for {source.type}"}
+            
+        # Update source status
+        source.status = IntegrationStatus.ACTIVE
+        source.last_sync = datetime.utcnow()
+        source.last_sync_status = SyncStatus.SUCCESS
+        await db.commit()
+        
+        return {"status": "connected", "source": source.name}
+        
+    except Exception as e:
+        source.status = IntegrationStatus.ERROR
+        source.last_sync_status = SyncStatus.FAILED
+        source.last_sync_error = str(e)
+        await db.commit()
+        return {"status": "failed", "error": str(e)}
+
+
+# ============================================================
+# Routes - Sync Jobs
+# ============================================================
+
+@router.get("/sources/{source_id}/sync-jobs", response_model=List[SyncJobResponse])
+async def list_sync_jobs(
+    source_id: UUID,
+    status: Optional[SyncStatus] = None,
+    limit: int = Query(50, le=200),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """List sync jobs for a source."""
+    stmt = select(SyncJob).where(SyncJob.source_id == source_id).order_by(SyncJob.created_at.desc()).limit(limit)
+    if status:
+        stmt = stmt.where(SyncJob.status == status)
+    result = await db.execute(stmt)
+    return [SyncJobResponse.model_validate(j) for j in result.scalars().all()]
+
+
+@router.post("/sources/{source_id}/sync")
+async def trigger_sync(
+    source_id: UUID,
+    job_type: str = "full",
+    background_tasks: BackgroundTasks = None,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Trigger manual sync for a source."""
+    result = await db.execute(select(Source).where(Source.id == source_id))
+    source = result.scalar_one_or_none()
+    if not source:
+        raise HTTPException(404, "Source not found")
+        
+    # Create sync job
+    sync_job = SyncJob(
+        source_id=source_id,
+        job_type=job_type,
+        trigger=SyncTrigger.MANUAL,
+        status=SyncStatus.PENDING,
+        triggered_by="api",
+    )
+    db.add(sync_job)
+    await db.commit()
+    await db.refresh(sync_job)
+    
+    # Queue background task
+    if background_tasks:
+        background_tasks.add_task(_run_sync_job, sync_job.id)
+        
+    return {"sync_job_id": str(sync_job.id), "status": "queued"}
+
+
+async def _run_sync_job(sync_job_id: UUID):
+    """Background task to run sync job."""
+    from app.core.database import db
+    
+    async with db.session() as session:
+        result = await session.execute(select(SyncJob).where(SyncJob.id == sync_job_id))
+        sync_job = result.scalar_one_or_none()
+        if not sync_job:
+            return
+            
+        sync_job.status = SyncStatus.PENDING
+        sync_job.started_at = datetime.utcnow()
+        await session.commit()
+        
+        # Get source
+        source_result = await session.execute(select(Source).where(Source.id == sync_job.source_id))
+        source = source_result.scalar_one_or_none()
+        if not source:
+            sync_job.status = SyncStatus.FAILED
+            sync_job.error = "Source not found"
+            await session.commit()
+            return
+            
+        try:
+            if source.type == IntegrationType.ZABBIX:
+                await _sync_zabbix(session, sync_job, source)
+            elif source.type == IntegrationType.NETBOX:
+                await _sync_netbox(session, sync_job, source)
+            elif source.type == IntegrationType.MIKROTIK:
+                await _sync_mikrotik(session, sync_job, source)
+            elif source.type == IntegrationType.BEESWEB:
+                await _sync_beesweb(session, sync_job, source)
+                
+            sync_job.status = SyncStatus.SUCCESS
+            sync_job.completed_at = datetime.utcnow()
+            
+        except Exception as e:
+            sync_job.status = SyncStatus.FAILED
+            sync_job.error = str(e)
+            
+        await session.commit()
+
+
+async def _sync_zabbix(session, sync_job: SyncJob, source: Source):
+    """Sync devices with Zabbix."""
+    async with ZabbixClient(
+        url=source.base_url or source.api_endpoint,
+        token=source.credentials.get("token"),
+    ) as zbx:
+        # Get all hosts from Zabbix
+        hosts = await zbx.get_hosts()
+        sync_job.total_items = len(hosts)
+        
+        for host in hosts:
+            sync_job.processed_items += 1
+            
+            # Find or create device mapping
+            hostid = host.get("hostid")
+            hostname = host.get("host")
+            
+            mapping_result = await session.execute(
+                select(EntityMapping).where(
+                    EntityMapping.source_id == source.id,
+                    EntityMapping.entity_type == "device",
+                    EntityMapping.external_id == hostid,
+                )
+            )
+            mapping = mapping_result.scalar_one_or_none()
+            
+            if mapping:
+                # Update existing
+                mapping.last_synced = datetime.utcnow()
+                sync_job.updated_items += 1
+            else:
+                # Try to find device by name
+                dev_result = await session.execute(
+                    select(Device).where(Device.name == hostname)
+                )
+                device = dev_result.scalar_one_or_none()
+                
+                if device:
+                    # Create mapping
+                    mapping = EntityMapping(
+                        source_id=source.id,
+                        entity_type="device",
+                        entity_id=device.id,
+                        external_id=hostid,
+                        external_type="host",
+                        external_data=host,
+                        mapping_method="auto",
+                    )
+                    session.add(mapping)
+                    device.zabbix_hostid = hostid
+                    sync_job.created_items += 1
+                    
+        sync_job.stats = {"hosts_synced": sync_job.processed_items}
+
+
+async def _sync_netbox(session, sync_job: SyncJob, source: Source):
+    """Sync devices with NetBox."""
+    async with NetBoxClient(
+        url=source.base_url,
+        token=source.credentials.get("token"),
+    ) as nb:
+        devices = nb.get_devices()
+        sync_job.total_items = len(devices)
+        
+        for nb_device in devices:
+            sync_job.processed_items += 1
+            
+            # Create or update mapping
+            mapping = EntityMapping(
+                source_id=source.id,
+                entity_type="device",
+                entity_id=nb_device.get("id"),  # This would need local device ID
+                external_id=str(nb_device.get("id")),
+                external_type="device",
+                external_data=nb_device,
+                mapping_method="auto",
+            )
+            session.add(mapping)
+            sync_job.created_items += 1
+
+
+async def _sync_mikrotik(session, sync_job: SyncJob, source: Source):
+    """Sync with MikroTik device."""
+    async with MikroTikClient(
+        host=source.base_url,
+        username=source.credentials.get("username", "admin"),
+        password=source.credentials.get("password"),
+    ) as mtk:
+        # Get interfaces, IPs, etc.
+        interfaces = await mtk.get_interfaces()
+        sync_job.stats = {"interfaces": len(interfaces)}
+
+
+async def _sync_beesweb(session, sync_job: SyncJob, source: Source):
+    """Sync with Beesweb."""
+    async with BeeswebAPIClient(
+        base_url=source.base_url,
+        api_url=source.api_endpoint,
+        token=source.credentials.get("token"),
+    ) as bw:
+        clients = await bw.get_online_clients()
+        sync_job.total_items = len(clients)
+        sync_job.stats = {"online_clients": len(clients)}
+
+
+# ============================================================
+# Routes - Beesweb Clients
+# ============================================================
+
+@router.get("/beesweb/clients", response_model=List[BeeswebClientResponse])
+async def list_beesweb_clients(
+    source_id: UUID,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = Query(100, le=500),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """List Beesweb clients."""
+    stmt = select(BeeswebClient).where(BeeswebClient.source_id == source_id).limit(limit)
+    if status:
+        stmt = stmt.where(BeeswebClient.connection_status == status)
+    if search:
+        stmt = stmt.where(
+            BeeswebClient.name.ilike(f"%{search}%") |
+            BeeswebClient.pppoe_username.ilike(f"%{search}%") |
+            BeeswebClient.onu_serial.ilike(f"%{search}%")
+        )
+    result = await db.execute(stmt)
+    return [BeeswebClientResponse.model_validate(c) for c in result.scalars().all()]
+
+
+# ============================================================
+# Routes - MikroTik Sessions
+# ============================================================
+
+@router.get("/mikrotik/sessions")
+async def list_mikrotik_sessions(
+    device_id: UUID,
+    service: Optional[str] = None,
+    limit: int = Query(100, le=500),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """List active MikroTik PPPoE/Hotspot sessions."""
+    stmt = select(MikroTikSession).where(MikroTikSession.device_id == device_id)
+    if service:
+        stmt = stmt.where(MikroTikSession.service == service)
+    stmt = stmt.order_by(MikroTikSession.last_update.desc()).limit(limit)
+    result = await db.execute(stmt)
+    return [
+        {
+            "username": s.username,
+            "service": s.service,
+            "ip": str(s.ip) if s.ip else None,
+            "caller_id": str(s.caller_id) if s.caller_id else None,
+            "uptime": str(s.uptime) if s.uptime else None,
+            "bytes_in": s.bytes_in,
+            "bytes_out": s.bytes_out,
+            "status": s.status,
+        }
+        for s in result.scalars().all()
+    ]
+
+
+# ============================================================
+# Routes - OLT ONUs
+# ============================================================
+
+@router.get("/olt/onus")
+async def list_olt_onus(
+    source_id: UUID,
+    status: Optional[str] = None,
+    pon_port: Optional[str] = None,
+    limit: int = Query(200, le=1000),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """List ONUs on OLT."""
+    stmt = select(OltOnu).where(OltOnu.source_id == source_id)
+    if status:
+        stmt = stmt.where(OltOnu.status == status)
+    if pon_port:
+        stmt = stmt.where(OltOnu.pon_port == pon_port)
+    stmt = stmt.order_by(OltOnu.pon_port, OltOnu.onu_id).limit(limit)
+    result = await db.execute(stmt)
+    return [
+        {
+            "pon_port": o.pon_port,
+            "onu_id": o.onu_id,
+            "serial_number": o.serial_number,
+            "status": o.status,
+            "auth_status": o.auth_status,
+            "rx_power": o.rx_power,
+            "tx_power": o.tx_power,
+            "profile_name": o.profile_name,
+            "ctag": o.ctag,
+            "stag": o.stag,
+        }
+        for o in result.scalars().all()
+    ]
+
+
+@router.post("/olt/onus/authorize")
+async def authorize_onu(
+    source_id: UUID,
+    pon_port: str,
+    onu_id: int,
+    serial_number: str,
+    profile: str,
+    vlan: int,
+    description: str = None,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Authorize ONU on OLT."""
+    result = await db.execute(select(Source).where(Source.id == source_id))
+    source = result.scalar_one_or_none()
+    if not source:
+        raise HTTPException(404, "Source not found")
+        
+    if source.type not in [IntegrationType.HUAWEI_OLT, IntegrationType.FIBERHOME_OLT, IntegrationType.INTELBRAS_OLT]:
+        raise HTTPException(400, "Source is not an OLT")
+        
+    client = OLTClientFactory.create(
+        vendor=source.type.value.replace("_olt", ""),
+        host=source.base_url,
+        username=source.credentials.get("username"),
+        password=source.credentials.get("password"),
+    )
+    
+    async with client:
+        success = await client.authorize_onu(pon_port, onu_id, serial_number, profile, vlan, description)
+        
+    if success:
+        # Update/create ONU record
+        onu_result = await db.execute(
+            select(OltOnu).where(
+                OltOnu.source_id == source_id,
+                OltOnu.pon_port == pon_port,
+                OltOnu.onu_id == onu_id,
+            )
+        )
+        onu = onu_result.scalar_one_or_none()
+        
+        if onu:
+            onu.auth_status = "authorized"
+            onu.serial_number = serial_number
+            onu.profile_name = profile
+            onu.ctag = vlan
+        else:
+            onu = OltOnu(
+                source_id=source_id,
+                pon_port=pon_port,
+                onu_id=onu_id,
+                serial_number=serial_number,
+                auth_status="authorized",
+                profile_name=profile,
+                ctag=vlan,
+            )
+            db.add(onu)
+            
+        await db.commit()
+        
+    return {"success": success}

@@ -1,0 +1,207 @@
+"""
+NetAdmin Monitor - SNMP v1/v2c client and network discovery engine (pysnmp 7, asyncio)
+"""
+import asyncio
+import ipaddress
+import logging
+from dataclasses import dataclass
+from typing import AsyncIterator, Dict, Iterable, List, Optional
+
+from pyasn1.type.univ import ObjectIdentifier
+from pysnmp.hlapi.v3arch.asyncio import (
+    CommunityData, ContextData, ObjectIdentity, ObjectType, SnmpEngine, UdpTransportTarget, get_cmd,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_HOSTS = 4096
+
+SYS_OIDS = {
+    "sys_descr": "1.3.6.1.2.1.1.1.0",
+    "sys_object_id": "1.3.6.1.2.1.1.2.0",
+    "sys_uptime": "1.3.6.1.2.1.1.3.0",
+    "sys_contact": "1.3.6.1.2.1.1.4.0",
+    "sys_name": "1.3.6.1.2.1.1.5.0",
+    "sys_location": "1.3.6.1.2.1.1.6.0",
+}
+
+# IANA enterprise numbers (1.3.6.1.4.1.<n>)
+ENTERPRISES: Dict[int, str] = {
+    9: "Cisco", 11: "HP", 171: "D-Link", 311: "Microsoft", 674: "Dell", 890: "Zyxel",
+    2011: "Huawei", 2636: "Juniper", 5875: "FiberHome", 8072: "Net-SNMP", 11863: "TP-Link",
+    12356: "Fortinet", 14823: "Aruba", 14988: "MikroTik", 41112: "Ubiquiti",
+}
+
+
+@dataclass
+class SnmpTarget:
+    version: str = "v2c"        # "v1" | "v2c"
+    community: str = "public"
+    port: int = 161
+    timeout: float = 2.0
+    retries: int = 1
+
+
+@dataclass
+class SnmpSystemInfo:
+    ip: str
+    sys_name: Optional[str] = None
+    sys_descr: Optional[str] = None
+    sys_object_id: Optional[str] = None
+    sys_uptime_seconds: Optional[int] = None
+    sys_location: Optional[str] = None
+    sys_contact: Optional[str] = None
+    vendor: Optional[str] = None
+    suggested_role: str = "other"
+
+
+def expand_targets(spec: str) -> List[str]:
+    """'10.0.0.0/24, 10.0.1.5, 10.0.2.1-10.0.2.20, 10.0.3.1-50' -> list of IPv4 strings (deduplicated)."""
+    out: Dict[str, None] = {}
+    tokens = [t for t in spec.replace(";", ",").replace("\n", ",").replace(" ", ",").split(",") if t.strip()]
+    if not tokens:
+        raise ValueError("Informe ao menos um alvo (IP, faixa ou CIDR)")
+    for tok in tokens:
+        tok = tok.strip()
+        try:
+            if "/" in tok:
+                net = ipaddress.ip_network(tok, strict=False)
+                if net.version != 4:
+                    raise ValueError("somente IPv4")
+                if net.num_addresses > MAX_HOSTS * 2:
+                    raise ValueError(f"rede grande demais (máx. {MAX_HOSTS} hosts)")
+                hosts = list(net.hosts()) if net.prefixlen < 31 else list(net)
+                for h in hosts:
+                    out[str(h)] = None
+            elif "-" in tok:
+                start_s, end_s = tok.split("-", 1)
+                start = ipaddress.IPv4Address(start_s)
+                end = ipaddress.IPv4Address(end_s) if "." in end_s else ipaddress.IPv4Address(
+                    ".".join(start_s.split(".")[:3] + [end_s]))
+                if int(end) < int(start):
+                    raise ValueError("faixa invertida")
+                if int(end) - int(start) + 1 > MAX_HOSTS:
+                    raise ValueError(f"faixa grande demais (máx. {MAX_HOSTS} hosts)")
+                for n in range(int(start), int(end) + 1):
+                    out[str(ipaddress.IPv4Address(n))] = None
+            else:
+                out[str(ipaddress.IPv4Address(tok))] = None
+        except ValueError as exc:
+            raise ValueError(f"Alvo inválido '{tok}': {exc}") from exc
+        if len(out) > MAX_HOSTS:
+            raise ValueError(f"Alvos demais (máx. {MAX_HOSTS} hosts por varredura)")
+    return list(out)
+
+
+def vendor_from_oid(sys_object_id: Optional[str]) -> Optional[str]:
+    if not sys_object_id:
+        return None
+    parts = sys_object_id.strip(".").split(".")
+    if parts[:6] == ["1", "3", "6", "1", "4", "1"] and len(parts) > 6 and parts[6].isdigit():
+        return ENTERPRISES.get(int(parts[6]))
+    return None
+
+
+def vendor_from_descr(descr: Optional[str]) -> Optional[str]:
+    d = (descr or "").lower()
+    for key, vendor in (("routeros", "MikroTik"), ("mikrotik", "MikroTik"), ("cisco", "Cisco"), ("huawei", "Huawei"),
+                        ("fortigate", "Fortinet"), ("juniper", "Juniper"), ("ubiquiti", "Ubiquiti"), ("edgeos", "Ubiquiti"),
+                        ("airos", "Ubiquiti"), ("fiberhome", "FiberHome"), ("tp-link", "TP-Link"), ("zyxel", "Zyxel")):
+        if key in d:
+            return vendor
+    return None
+
+
+def suggest_role(descr: Optional[str], vendor: Optional[str]) -> str:
+    d = (descr or "").lower()
+    if any(k in d for k in ("olt", "ma5800", "ma5680", "ma5683", "an5516", "an6000")):
+        return "olt"
+    if any(k in d for k in ("fortigate", "firewall", "pfsense", "opnsense", "sophos")):
+        return "firewall"
+    if any(k in d for k in ("access point", "airos", "unifi", "wireless ap")):
+        return "access_point"
+    if "routeros" in d or "router" in d or vendor == "MikroTik":
+        return "router"
+    if "switch" in d or "catalyst" in d or "crs" in d:
+        return "switch"
+    if any(k in d for k in ("linux", "windows", "freebsd", "ubuntu", "debian")):
+        return "server"
+    return "other"
+
+
+def _text(value) -> Optional[str]:
+    try:
+        if isinstance(value, (ObjectIdentifier, ObjectIdentity)):   # keep the numeric OID, not the MIB-resolved name
+            return str(value)
+        text = str(value.prettyPrint()) if value is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+    if text is None or text.startswith(("No Such", "noSuch", "No such")):
+        return None
+    return text.strip() or None
+
+
+async def snmp_get_system(engine: SnmpEngine, ip: str, t: SnmpTarget) -> Optional[SnmpSystemInfo]:
+    """Return system info, or None when the host does not answer / community is wrong."""
+    try:
+        transport = await UdpTransportTarget.create((ip, t.port), timeout=t.timeout, retries=t.retries)
+        err_ind, err_stat, _idx, binds = await get_cmd(
+            engine,
+            CommunityData(t.community, mpModel=0 if t.version == "v1" else 1),
+            transport,
+            ContextData(),
+            *[ObjectType(ObjectIdentity(oid)) for oid in SYS_OIDS.values()],
+        )
+    except Exception as exc:  # noqa: BLE001  (DNS/socket errors)
+        logger.debug("snmp_error ip=%s err=%s", ip, exc)
+        return None
+    if err_ind or err_stat:
+        return None
+    raw = {name: _text(vb[1]) for name, vb in zip(SYS_OIDS, binds)}
+    if not any(raw.values()):
+        return None
+    uptime = None
+    try:
+        uptime = int(binds[2][1]) // 100 if raw["sys_uptime"] else None
+    except Exception:  # noqa: BLE001
+        pass
+    oid = (raw["sys_object_id"] or "").lstrip(".")
+    vendor = vendor_from_oid(oid) or vendor_from_descr(raw["sys_descr"])
+    return SnmpSystemInfo(
+        ip=ip, sys_name=raw["sys_name"], sys_descr=raw["sys_descr"], sys_object_id=oid or None,
+        sys_uptime_seconds=uptime, sys_location=raw["sys_location"], sys_contact=raw["sys_contact"],
+        vendor=vendor, suggested_role=suggest_role(raw["sys_descr"], vendor),
+    )
+
+
+async def discover(
+    hosts: Iterable[str],
+    profiles: List[tuple],            # [(profile_id, SnmpTarget)] tried in order per host
+    concurrency: int = 64,
+) -> AsyncIterator[tuple]:
+    """Yield (ip, profile_id|None, SnmpSystemInfo|None) as each host finishes."""
+    engine = SnmpEngine()
+    sem = asyncio.Semaphore(concurrency)
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def probe(ip: str):
+        async with sem:
+            for pid, target in profiles:
+                info = await snmp_get_system(engine, ip, target)
+                if info:
+                    await queue.put((ip, pid, info))
+                    return
+            await queue.put((ip, None, None))
+
+    host_list = list(hosts)
+    tasks = [asyncio.create_task(probe(ip)) for ip in host_list]
+    try:
+        for _ in host_list:
+            yield await queue.get()
+    finally:
+        for task in tasks:
+            task.cancel()
+        try:
+            engine.close_dispatcher()
+        except Exception:  # noqa: BLE001
+            pass
