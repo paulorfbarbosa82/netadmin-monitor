@@ -25,6 +25,7 @@ class IntegrationType(str, enum.Enum):
     HUAWEI_OLT = "huawei_olt"
     FIBERHOME_OLT = "fiberhome_olt"
     INTELBRAS_OLT = "intelbras_olt"
+    UNIFI = "unifi"
     GENERIC = "generic"
 
 

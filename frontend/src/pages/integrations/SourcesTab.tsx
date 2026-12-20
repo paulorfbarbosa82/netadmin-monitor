@@ -43,7 +43,7 @@ import { toast } from "react-hot-toast"
 const sourceSchema = z.object({
   name: z.string().min(1, "Nome é obrigatório"),
   slug: z.string().min(1, "Slug é obrigatório").regex(/^[a-z0-9-]+$/, "Slug inválido"),
-  type: z.enum(["zabbix", "netbox", "beesweb", "mikrotik", "huawei_olt", "fiberhome_olt", "intelbras_olt", "generic"]),
+  type: z.enum(["zabbix", "netbox", "beesweb", "mikrotik", "huawei_olt", "fiberhome_olt", "intelbras_olt", "unifi", "generic"]),
   base_url: z.string().url("URL inválida").optional().or(z.literal("")),
   api_endpoint: z.string().url("URL inválida").optional().or(z.literal("")),
   auth_type: z.enum(["token", "basic", "ssh"]).default("token"),
@@ -51,6 +51,12 @@ const sourceSchema = z.object({
   config: z.record(z.string()).default({}),
   sync_enabled: z.boolean().default(true),
   sync_interval_minutes: z.number().min(1).max(1440).default(60),
+  // UI-only credential helpers (mapped into credentials/config on submit)
+  username: z.string().optional(),
+  password: z.string().optional(),
+  token: z.string().optional(),
+  site: z.string().optional(),
+  verify_ssl: z.boolean().optional(),
 })
 
 type SourceFormData = z.infer<typeof sourceSchema>
@@ -63,6 +69,7 @@ const TYPE_LABELS: Record<string, string> = {
   huawei_olt: "Huawei OLT",
   fiberhome_olt: "FiberHome OLT",
   intelbras_olt: "Intelbras OLT",
+  unifi: "UniFi (Ubiquiti)",
   generic: "Genérico",
 }
 
@@ -74,6 +81,7 @@ const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   huawei_olt: Server,
   fiberhome_olt: Server,
   intelbras_olt: Server,
+  unifi: Wifi,
   generic: Settings,
 }
 
@@ -98,7 +106,22 @@ export function SourcesTab() {
   const syncJobs = useSyncJobs(viewingSource?.id || "", { limit: 10 })
   const triggerSyncMutation = useTriggerSync()
 
-  const handleCreateSubmit = (data: SourceFormData) => createMutation.mutate(data)
+  const handleCreateSubmit = (data: SourceFormData) => {
+    const { username, password, token, site, verify_ssl, ...rest } = data
+    const credentials: Record<string, string> = { ...(rest.credentials || {}) }
+    const config: Record<string, string> = { ...(rest.config || {}) }
+
+    if (token) credentials.token = token
+    if (username) credentials.username = username
+    if (password) credentials.password = password
+
+    if (rest.type === "unifi") {
+      config.site = (site || "default").trim() || "default"
+      config.verify_ssl = String(!!verify_ssl)
+    }
+
+    createMutation.mutate({ ...rest, credentials, config })
+  }
 
   const handleTest = (id: string) => testMutation.mutate(id)
   const handleSync = (id: string) => triggerSyncMutation.mutate({ sourceId: id, jobType: "incremental" })
@@ -125,7 +148,7 @@ export function SourcesTab() {
         <CardContent className="pt-6">
           <div className="flex flex-col sm:flex-row gap-4">
             <div className="relative flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input placeholder="Buscar..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" /></div>
-            <Select value={typeFilter} onValueChange={setTypeFilter}><SelectTrigger className="w-[160px]"><SelectValue placeholder="Tipo" /></SelectTrigger><SelectContent><SelectItem value="">Todos</SelectItem><SelectItem value="zabbix">Zabbix</SelectItem><SelectItem value="netbox">NetBox</SelectItem><SelectItem value="beesweb">Beesweb</SelectItem><SelectItem value="mikrotik">MikroTik</SelectItem><SelectItem value="huawei_olt">Huawei OLT</SelectItem><SelectItem value="fiberhome_olt">FiberHome OLT</SelectItem><SelectItem value="intelbras_olt">Intelbras OLT</SelectItem></SelectContent></Select>
+            <Select value={typeFilter} onValueChange={setTypeFilter}><SelectTrigger className="w-[160px]"><SelectValue placeholder="Tipo" /></SelectTrigger><SelectContent><SelectItem value="">Todos</SelectItem><SelectItem value="zabbix">Zabbix</SelectItem><SelectItem value="netbox">NetBox</SelectItem><SelectItem value="beesweb">Beesweb</SelectItem><SelectItem value="mikrotik">MikroTik</SelectItem><SelectItem value="huawei_olt">Huawei OLT</SelectItem><SelectItem value="fiberhome_olt">FiberHome OLT</SelectItem><SelectItem value="intelbras_olt">Intelbras OLT</SelectItem><SelectItem value="unifi">UniFi (Ubiquiti)</SelectItem></SelectContent></Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger className="w-[160px]"><SelectValue placeholder="Status" /></SelectTrigger><SelectContent><SelectItem value="">Todos</SelectItem><SelectItem value="active">Ativo</SelectItem><SelectItem value="inactive">Inativo</SelectItem><SelectItem value="error">Erro</SelectItem><SelectItem value="maintenance">Manutenção</SelectItem></SelectContent></Select>
           </div>
         </CardContent>
@@ -184,7 +207,18 @@ export function SourcesTab() {
 function SourceForm({ onSubmit, title }: { onSubmit: (data: SourceFormData) => void; title: string }) {
   const form = useForm<SourceFormData>({
     resolver: zodResolver(sourceSchema),
-    defaultValues: { auth_type: "token", credentials: {}, config: {}, sync_enabled: true, sync_interval_minutes: 60 },
+    defaultValues: {
+      auth_type: "token",
+      credentials: {},
+      config: {},
+      sync_enabled: true,
+      sync_interval_minutes: 60,
+      username: "",
+      password: "",
+      token: "",
+      site: "default",
+      verify_ssl: false,
+    },
   })
 
   return (
@@ -194,9 +228,23 @@ function SourceForm({ onSubmit, title }: { onSubmit: (data: SourceFormData) => v
         <div className="grid gap-4 sm:grid-cols-2">
           <FormField control={form.control} name="name" render={({ field }) => (<FormItem><FormLabel>Nome</FormLabel><FormControl><Input placeholder="ex: Zabbix Principal" {...field} /></FormControl><FormMessage /></FormItem>)} />
           <FormField control={form.control} name="slug" render={({ field }) => (<FormItem><FormLabel>Slug</FormLabel><FormControl><Input placeholder="ex: zabbix-principal" {...field} /></FormControl><FormMessage /></FormItem>)} />
-          <FormField control={form.control} name="type" render={({ field }) => (<FormItem><FormLabel>Tipo</FormLabel><Select onValueChange={field.onChange} defaultValue={field.value}><FormControl><SelectTrigger><SelectValue placeholder="Tipo" /></SelectTrigger></FormControl><SelectContent><SelectItem value="zabbix">Zabbix</SelectItem><SelectItem value="netbox">NetBox</SelectItem><SelectItem value="beesweb">Beesweb</SelectItem><SelectItem value="mikrotik">MikroTik</SelectItem><SelectItem value="huawei_olt">Huawei OLT</SelectItem><SelectItem value="fiberhome_olt">FiberHome OLT</SelectItem><SelectItem value="intelbras_olt">Intelbras OLT</SelectItem><SelectItem value="generic">Genérico</SelectItem></SelectContent></Select><FormMessage /></FormItem>)} />
-          <FormField control={form.control} name="auth_type" render={({ field }) => (<FormItem><FormLabel>Auth</FormLabel><Select onValueChange={field.onChange} defaultValue={field.value}><FormControl><SelectTrigger><SelectValue placeholder="Tipo" /></SelectTrigger></FormControl><SelectContent><SelectItem value="token">Token</SelectItem><SelectItem value="basic">Basic</SelectItem><SelectItem value="ssh">SSH</SelectItem></SelectContent></Select><FormMessage /></FormItem>)} />
+          <FormField control={form.control} name="type" render={({ field }) => (<FormItem><FormLabel>Tipo</FormLabel><Select onValueChange={(v) => { field.onChange(v); if (v === "unifi") form.setValue("auth_type", "basic") }} value={field.value}><FormControl><SelectTrigger><SelectValue placeholder="Tipo" /></SelectTrigger></FormControl><SelectContent><SelectItem value="zabbix">Zabbix</SelectItem><SelectItem value="netbox">NetBox</SelectItem><SelectItem value="beesweb">Beesweb</SelectItem><SelectItem value="mikrotik">MikroTik</SelectItem><SelectItem value="huawei_olt">Huawei OLT</SelectItem><SelectItem value="fiberhome_olt">FiberHome OLT</SelectItem><SelectItem value="intelbras_olt">Intelbras OLT</SelectItem><SelectItem value="unifi">UniFi (Ubiquiti)</SelectItem><SelectItem value="generic">Genérico</SelectItem></SelectContent></Select><FormMessage /></FormItem>)} />
+          <FormField control={form.control} name="auth_type" render={({ field }) => (<FormItem><FormLabel>Auth</FormLabel><Select onValueChange={field.onChange} value={field.value}><FormControl><SelectTrigger><SelectValue placeholder="Tipo" /></SelectTrigger></FormControl><SelectContent><SelectItem value="token">Token</SelectItem><SelectItem value="basic">Basic / usuário e senha</SelectItem><SelectItem value="ssh">SSH</SelectItem></SelectContent></Select><FormMessage /></FormItem>)} />
         </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField control={form.control} name="username" render={({ field }) => (<FormItem><FormLabel>Usuário</FormLabel><FormControl><Input autoComplete="username" placeholder={form.watch("type") === "unifi" ? "ex: admin@local" : "usuário"} {...field} /></FormControl><FormMessage /></FormItem>)} />
+          <FormField control={form.control} name="password" render={({ field }) => (<FormItem><FormLabel>Senha</FormLabel><FormControl><Input type="password" autoComplete="new-password" placeholder="senha da conta de gerência" {...field} /></FormControl><FormMessage /></FormItem>)} />
+        </div>
+        <FormField control={form.control} name="token" render={({ field }) => (<FormItem><FormLabel>Token / API Key</FormLabel><FormControl><Input type="password" placeholder="se usar token no lugar de usuário/senha" {...field} /></FormControl><FormMessage /></FormItem>)} />
+        {form.watch("type") === "unifi" && (
+          <div className="grid gap-4 sm:grid-cols-2 rounded-lg border p-3">
+            <FormField control={form.control} name="site" render={({ field }) => (<FormItem><FormLabel>Site UniFi</FormLabel><FormControl><Input placeholder="default" {...field} /></FormControl><FormMessage /></FormItem>)} />
+            <div className="flex items-end gap-2 pb-2">
+              <FormField control={form.control} name="verify_ssl" render={({ field }) => (<FormItem className="flex items-center gap-2"><FormControl><Checkbox checked={!!field.value} onCheckedChange={field.onChange} /></FormControl><FormLabel className="!mt-0">Validar certificado TLS</FormLabel></FormItem>)} />
+            </div>
+            <p className="text-xs text-muted-foreground sm:col-span-2">Use a URL do console/controlador (ex: https://192.168.1.1) e uma conta local de gerência. Para UniFi OS (UDM/UCG/Cloud Key Gen2+), a API é detectada automaticamente.</p>
+          </div>
+        )}
         <FormField control={form.control} name="base_url" render={({ field }) => (<FormItem><FormLabel>URL Base</FormLabel><FormControl><Input placeholder="https://zabbix.example.com" {...field} /></FormControl><FormMessage /></FormItem>)} />
         <FormField control={form.control} name="api_endpoint" render={({ field }) => (<FormItem><FormLabel>API Endpoint</FormLabel><FormControl><Input placeholder="https://api.example.com" {...field} /></FormControl><FormMessage /></FormItem>)} />
         <FormField control={form.control} name="sync_interval_minutes" render={({ field }) => (<FormItem><FormLabel>Intervalo Sync (min)</FormLabel><FormControl><Input type="number" min="1" max="1440" {...field} /></FormControl><FormMessage /></FormItem>)} />

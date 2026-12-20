@@ -16,6 +16,7 @@ import { ShieldCheck, Radar,
   HelpCircle,
   ChevronLeft,
   ChevronRight,
+  Info,
 } from "lucide-react"
 import { useUIStore } from "@/store/uiStore"
 import { useAuth } from "@/hooks/useAuth"
@@ -36,6 +37,7 @@ const navigation = [
   { name: "Descoberta SNMP", href: "/snmp", icon: Radar, resource: "snmp" },
   { name: "Integrações", href: "/integrations", icon: Database, resource: "integrations" },
   { name: "Usuários e permissões", href: "/users", icon: ShieldCheck, resource: "users" },
+  { name: "Sobre", href: "/about", icon: Info, resource: null as string | null },
   { name: "Ajuda", href: "/help", icon: HelpCircle, resource: null as string | null },
 ]
 

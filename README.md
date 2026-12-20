@@ -27,6 +27,7 @@ Sistema completo de gestão e monitoramento de equipamentos de rede para provedo
 - **NetBox** (REST API)
 - **Beesweb** (ISP Management - browser automation)
 - **OLTs**: Huawei, FiberHome, Intelbras (SNMP/CLI)
+- **Ubiquiti/UniFi** (UCG, UDM, UniFi OS e UniFi Controller) via conta local de gerência (usuário/senha)
 
 ## Estrutura do Projeto
 

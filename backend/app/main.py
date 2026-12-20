@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.database import db
 from app.core.logging import setup_logging, get_logger
 from app.core.migrate import apply_migrations
-from app.core.bootstrap import ensure_admin
+from app.core.bootstrap import ensure_admin, ensure_snmp_defaults
 
 logger = get_logger(__name__)
 
@@ -41,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         await apply_migrations()
         await ensure_admin()
+        await ensure_snmp_defaults()
     except Exception as e:
         logger.error("migrations_failed", error=str(e))
 

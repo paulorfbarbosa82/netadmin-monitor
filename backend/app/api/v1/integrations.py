@@ -19,6 +19,7 @@ from app.integrations.zabbix_client import ZabbixClient
 from app.integrations.netbox_client import NetBoxClient
 from app.integrations.mikrotik_client import MikroTikClient
 from app.integrations.beesweb_client import BeeswebClient as BeeswebAPIClient
+from app.integrations.unifi_client import UniFiClient, UnifiAuthError
 from app.integrations.olt_clients import OLTClientFactory
 
 router = APIRouter()
@@ -178,6 +179,41 @@ async def test_source_connection(
                 token=source.credentials.get("token"),
             ) as client:
                 await client.get_online_clients()
+
+        elif source.type == IntegrationType.UNIFI:
+            username = (source.credentials or {}).get("username")
+            password = (source.credentials or {}).get("password")
+            if not username or not password:
+                return {"status": "failed", "error": "Informe usuário e senha da conta de gerência UniFi (em credenciais)."}
+            site = str((source.config or {}).get("site") or "default")
+            verify_ssl_raw = (source.config or {}).get("verify_ssl", False)
+            verify_ssl = str(verify_ssl_raw).lower() in ("1", "true", "yes", "on") if not isinstance(verify_ssl_raw, bool) else verify_ssl_raw
+            async with UniFiClient(
+                base_url=source.base_url or source.api_endpoint or "",
+                username=username,
+                password=password,
+                site=site,
+                verify_ssl=verify_ssl,
+            ) as client:
+                self_info = await client.get_self()
+                health = await client.get_health()
+                devices = await client.get_devices()
+            name = None
+            if isinstance(self_info, dict):
+                name = self_info.get("name") or self_info.get("username")
+                data = self_info.get("data")
+                if not name and isinstance(data, dict):
+                    name = data.get("username") or data.get("name")
+            subsystems = []
+            for item in (health or []):
+                if isinstance(item, dict) and item.get("subsystem"):
+                    subsystems.append(item.get("subsystem"))
+            source.last_sync_stats = {
+                "unifi_user": name,
+                "site": site,
+                "subsystems": subsystems,
+                "devices": len(devices or []),
+            }
                 
         else:
             return {"status": "unknown_type", "message": f"No test implemented for {source.type}"}
@@ -281,6 +317,8 @@ async def _run_sync_job(sync_job_id: UUID):
                 await _sync_mikrotik(session, sync_job, source)
             elif source.type == IntegrationType.BEESWEB:
                 await _sync_beesweb(session, sync_job, source)
+            elif source.type == IntegrationType.UNIFI:
+                await _sync_unifi(session, sync_job, source)
                 
             sync_job.status = SyncStatus.SUCCESS
             sync_job.completed_at = datetime.utcnow()
@@ -395,6 +433,101 @@ async def _sync_beesweb(session, sync_job: SyncJob, source: Source):
         clients = await bw.get_online_clients()
         sync_job.total_items = len(clients)
         sync_job.stats = {"online_clients": len(clients)}
+
+
+def _source_credential(source: Source, key: str) -> Optional[str]:
+    """Read a credential from a source, whether it is a dict or already decoded JSON."""
+    creds = source.credentials or {}
+    value = creds.get(key) if isinstance(creds, dict) else None
+    return str(value) if value is not None and value != "" else None
+
+
+def _source_config_bool(source: Source, key: str, default: bool = False) -> bool:
+    cfg = source.config or {}
+    value = cfg.get(key, default) if isinstance(cfg, dict) else default
+    if isinstance(value, bool):
+        return value
+    return str(value).lower() in ("1", "true", "yes", "on")
+
+
+def _unifi_client_from_source(source: Source) -> UniFiClient:
+    username = _source_credential(source, "username")
+    password = _source_credential(source, "password")
+    if not username or not password:
+        raise ValueError("Credenciais UniFi incompletas: informe usuário e senha")
+    config = source.config if isinstance(source.config, dict) else {}
+    return UniFiClient(
+        base_url=source.base_url or source.api_endpoint or "",
+        username=username,
+        password=password,
+        site=str(config.get("site") or "default"),
+        verify_ssl=_source_config_bool(source, "verify_ssl", False),
+    )
+
+
+async def _sync_unifi(session, sync_job: SyncJob, source: Source):
+    """Discover UniFi devices/clients and map known devices by name or MAC."""
+    async with _unifi_client_from_source(source) as client:
+        devices = await client.get_devices()
+        clients = await client.get_clients()
+        health = await client.get_health()
+        sysinfo = await client.get_sysinfo()
+
+    devices = devices or []
+    clients = clients or []
+    subsystems = [item.get("subsystem") for item in health if isinstance(item, dict) and item.get("subsystem")]
+    sync_job.total_items = len(devices)
+    sync_job.processed_items = len(devices)
+    sync_job.stats = {
+        "devices": len(devices),
+        "clients": len(clients),
+        "subsystems": subsystems,
+        "site": (source.config or {}).get("site", "default") if isinstance(source.config, dict) else "default",
+        "console": sysinfo.get("name") or sysinfo.get("hostname") if isinstance(sysinfo, dict) else None,
+    }
+
+    # Map only devices that already exist in the inventory (by name, IP or MAC-like key).
+    for item in devices:
+        if not isinstance(item, dict):
+            continue
+        external_id = str(item.get("_id") or item.get("device_id") or item.get("mac") or item.get("name") or "")
+        if not external_id:
+            continue
+        name = item.get("name")
+        ip = item.get("ip") or item.get("lan_ipaddr")
+        mac = item.get("mac")
+        device = None
+        if name:
+            device = (await session.execute(select(Device).where(func.lower(Device.name) == str(name).lower()))).scalar_one_or_none()
+        if device is None and ip:
+            device = (await session.execute(select(Device).where(Device.management_ip == ip))).scalar_one_or_none()
+        if device is None:
+            continue
+        mapping = (await session.execute(
+            select(EntityMapping).where(
+                EntityMapping.source_id == source.id,
+                EntityMapping.entity_type == "device",
+                EntityMapping.external_id == external_id,
+            )
+        )).scalar_one_or_none()
+        if mapping:
+            mapping.last_synced = datetime.utcnow()
+            mapping.external_data = item
+            sync_job.updated_items += 1
+        else:
+            session.add(EntityMapping(
+                source_id=source.id,
+                entity_type="device",
+                entity_id=device.id,
+                external_id=external_id,
+                external_type="unifi_device",
+                external_data=item,
+                mapping_method="auto",
+                last_synced=datetime.utcnow(),
+            ))
+            sync_job.created_items += 1
+        if mac and not device.management_ip and ip:
+            device.management_ip = ip
 
 
 # ============================================================

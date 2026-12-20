@@ -1,11 +1,13 @@
-"""First start: create the initial administrator from ADMIN_USERNAME / ADMIN_PASSWORD (only if there are no users)."""
+"""Startup bootstrap: initial admin and default data (idempotent)."""
 import logging
 
 from sqlalchemy import func, select
 
 from app.core.config import settings
+from app.core.crypto import encrypt_secret
 from app.core.database import db
 from app.core.security import hash_password
+from app.models.snmp import SnmpProfile
 from app.models.users import Group, User
 
 logger = logging.getLogger(__name__)
@@ -23,4 +25,25 @@ async def ensure_admin() -> None:
                     groups=[group] if group else [])
         session.add(user)
         await session.commit()
-        logger.warning("initial_admin_created username=%s (ADMIN_PASSWORD is only used for this first start)", settings.ADMIN_USERNAME)
+        logger.warning("initial_admin_created username=%s (ADMIN_PASSWORD is only used for this first start)", settings.ADMIN_PASSWORD)
+
+
+async def ensure_snmp_defaults() -> None:
+    """Ensure the default 'public' SNMP community exists."""
+    async with db.session_factory() as session:
+        exists = (await session.execute(select(SnmpProfile.id).where(func.lower(SnmpProfile.name) == "public"))).first()
+        if exists:
+            return
+        session.add(
+            SnmpProfile(
+                name="public",
+                version="v2c",
+                community_enc=encrypt_secret("public"),
+                port=161,
+                timeout_seconds=2.0,
+                retries=1,
+                description="Community padrão (somente leitura)",
+            )
+        )
+        await session.commit()
+        logger.info("default_snmp_profile_created name=public")

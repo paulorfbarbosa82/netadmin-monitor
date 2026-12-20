@@ -245,6 +245,7 @@ export type IntegrationType =
   | 'huawei_olt'
   | 'fiberhome_olt'
   | 'intelbras_olt'
+  | 'unifi'
   | 'generic'
 
 export type IntegrationStatus = 'active' | 'inactive' | 'error' | 'maintenance'
