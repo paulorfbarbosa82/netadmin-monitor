@@ -13,6 +13,14 @@ from app.models.monitoring import MetricQuality, MetricType
 METRIC_TYPES = {m.value for m in MetricType}
 METRIC_QUALITIES = {q.value for q in MetricQuality}
 
+# Métricas base exibidas por padrão no Monitoramento e em regras de alerta
+DEFAULT_METRIC_NAMES = (
+    "cpu_usage",
+    "memory_usage",
+    "interface_traffic_in",
+    "interface_traffic_out",
+)
+
 
 def parse_rows(content: bytes, filename: str = "") -> List[Dict[str, Any]]:
     """Accept a CSV or JSON file and return a list of normalized-key dicts."""

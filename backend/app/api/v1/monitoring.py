@@ -6,11 +6,11 @@ from uuid import UUID
 from datetime import datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from sqlalchemy import select, func, and_, text, union
+from sqlalchemy import literal, select, func, and_, text, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
-from app.core.metric_import import normalize_definition, normalize_metric, parse_rows
+from app.core.metric_import import DEFAULT_METRIC_NAMES, normalize_definition, normalize_metric, parse_rows
 from app.models.monitoring import (
     Metric, MetricDefinition, AlertRule, ActiveAlert, MaintenanceWindow,
     MetricType, AlertSeverity, AlertStatus, MaintenanceType, MaintenanceStatus
@@ -262,6 +262,7 @@ async def list_metric_names(
         select(MetricDefinition.name),
         select(AlertRule.metric_name),
         select(Metric.metric_name),
+        *(select(literal(name)) for name in DEFAULT_METRIC_NAMES),
     )
     result = await db.execute(stmt.order_by(text("1")))
     return [row[0] for row in result.all() if row[0]]

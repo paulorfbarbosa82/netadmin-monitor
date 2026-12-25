@@ -16,11 +16,12 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { useDevices, useMetricDefinitions, useLatestMetrics, useMetricsQuery } from "@/hooks/useQueries"
 import { MetricImportDialog } from "@/components/monitoring/MetricImportDialog"
 import { isTrafficMetric, metricDisplay } from "@/lib/metricFormat"
+import { DEFAULT_METRIC_NAMES } from "@/lib/metricCatalog"
 import type { MetricSeries } from "@/types/api"
 
 export function MetricsTab() {
   const [selectedDevices, setSelectedDevices] = useState<string[]>([])
-  const [selectedMetrics, setSelectedMetrics] = useState<string[]>(["cpu_usage", "memory_usage", "interface_traffic_in", "interface_traffic_out"])
+  const [selectedMetrics, setSelectedMetrics] = useState<string[]>(DEFAULT_METRIC_NAMES)
   const [timeRange, setTimeRange] = useState("1h")
   const [viewingDevice, setViewingDevice] = useState<any>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -32,7 +33,7 @@ export function MetricsTab() {
   const allDevices = devicesData?.items || []
   const allMetrics = definitionsData?.length
     ? definitionsData.map(d => d.name)
-    : ["cpu_usage", "memory_usage", "interface_traffic_in", "interface_traffic_out"]
+    : DEFAULT_METRIC_NAMES
 
   const { data: latestMetrics, refetch: refetchLatest } = useLatestMetrics(
     selectedDevices,

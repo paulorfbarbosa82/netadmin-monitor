@@ -7,6 +7,7 @@ import { useState } from "react"
 import { Plus, Search, RefreshCw, ChevronDown, Eye, Edit, Trash2, CheckCircle, XCircle, AlertCircle, Bell, Play, Pause } from "lucide-react"
 import { useAlertRules, useCreateAlertRule, useUpdateAlertRule, useDeleteAlertRule, useMetricDefinitions, useMetricNames } from "@/hooks/useQueries"
 import { Combobox } from "@/components/ui/combobox"
+import { DEFAULT_METRIC_HINTS, DEFAULT_METRIC_NAMES } from "@/lib/metricCatalog"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -45,9 +46,10 @@ export function AlertRulesTab() {
   const { data: metricNames } = useMetricNames()
   const { data: definitions } = useMetricDefinitions()
 
-  // Métricas de regras já cadastradas + definições/leituras importadas
+  // Métricas padrão + regras já cadastradas + definições/leituras importadas
   const metricOptions = React.useMemo(
     () => [...new Set([
+      ...DEFAULT_METRIC_NAMES,
       ...(rulesData ?? []).map(r => r.metric_name),
       ...(definitions ?? []).map(d => d.name),
       ...(metricNames ?? []),
@@ -55,7 +57,10 @@ export function AlertRulesTab() {
     [rulesData, definitions, metricNames]
   )
   const metricHints = React.useMemo(
-    () => Object.fromEntries((definitions ?? []).filter(d => d.unit).map(d => [d.name, d.unit as string])),
+    () => ({
+      ...DEFAULT_METRIC_HINTS,
+      ...Object.fromEntries((definitions ?? []).filter(d => d.unit).map(d => [d.name, d.unit as string])),
+    }),
     [definitions]
   )
 
