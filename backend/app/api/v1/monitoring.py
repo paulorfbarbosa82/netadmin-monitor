@@ -5,11 +5,12 @@ from typing import List, Optional
 from uuid import UUID
 from datetime import datetime, time, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select, func, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
+from app.core.metric_import import normalize_definition, normalize_metric, parse_rows
 from app.models.monitoring import (
     Metric, MetricDefinition, AlertRule, ActiveAlert, MaintenanceWindow,
     MetricType, AlertSeverity, AlertStatus, MaintenanceType, MaintenanceStatus
@@ -229,7 +230,7 @@ async def get_latest_metrics(
         subq,
         and_(
             Metric.device_id == subq.c.device_id,
-            Metric.interface_id == subq.c.interface_id,
+            Metric.interface_id.is_not_distinct_from(subq.c.interface_id),
             Metric.metric_name == subq.c.metric_name,
             Metric.time == subq.c.max_time,
         )
@@ -267,6 +268,107 @@ async def list_metric_definitions(
         
     result = await db.execute(stmt.order_by(MetricDefinition.name))
     return [{"id": str(d.id), "name": d.name, "type": d.metric_type, "unit": d.unit} for d in result.scalars().all()]
+
+
+@router.post("/definitions/import")
+async def import_metric_definitions(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Import metric definitions from CSV or JSON (upsert by name)."""
+    try:
+        rows = parse_rows(await file.read(), file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    created = updated = 0
+    errors: List[dict] = []
+    seen = set()
+    for idx, row in enumerate(rows, start=1):
+        try:
+            values = normalize_definition(row)
+            if values["name"] in seen:
+                continue
+            seen.add(values["name"])
+            existing = (
+                await db.execute(
+                    select(MetricDefinition).where(
+                        MetricDefinition.name == values["name"],
+                        MetricDefinition.device_type_id.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing:
+                for key, val in values.items():
+                    if key != "name":
+                        setattr(existing, key, val)
+                updated += 1
+            else:
+                db.add(MetricDefinition(**values, device_type_id=None))
+                created += 1
+        except ValueError as exc:
+            errors.append({"line": idx, "error": str(exc)})
+    await db.commit()
+    return {"total": len(rows), "created": created, "updated": updated, "errors": errors}
+
+
+@router.post("/metrics/import")
+async def import_metric_values(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Import metric readings (time series) from CSV or JSON."""
+    try:
+        rows = parse_rows(await file.read(), file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    devices = (await db.execute(select(Device))).scalars().all()
+    device_by_key = {}
+    for d in devices:
+        device_by_key[str(d.id).lower()] = d.id
+        device_by_key[d.name.lower()] = d.id
+        if d.slug:
+            device_by_key[d.slug.lower()] = d.id
+
+    interfaces = (await db.execute(select(Interface))).scalars().all()
+    iface_by_key = {}
+    for iface in interfaces:
+        iface_by_key[(str(iface.device_id).lower(), str(iface.id).lower())] = iface.id
+        iface_by_key[(str(iface.device_id).lower(), iface.name.lower())] = iface.id
+
+    def resolve_device(ref: str):
+        return device_by_key.get(ref.strip().lower())
+
+    def resolve_interface(ref: str, device_id: UUID):
+        return iface_by_key.get((str(device_id).lower(), ref.strip().lower()))
+
+    created = updated = 0
+    errors: List[dict] = []
+    for idx, row in enumerate(rows, start=1):
+        try:
+            values = normalize_metric(row, resolve_device, resolve_interface)
+            existing = (
+                await db.execute(
+                    select(Metric).where(
+                        Metric.time == values["time"],
+                        Metric.device_id == values["device_id"],
+                        Metric.metric_name == values["metric_name"],
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing:
+                for key, val in values.items():
+                    if key not in ("time", "device_id", "metric_name"):
+                        setattr(existing, key, val)
+                updated += 1
+            else:
+                db.add(Metric(**values))
+                created += 1
+        except ValueError as exc:
+            errors.append({"line": idx, "error": str(exc)})
+    await db.commit()
+    return {"total": len(rows), "created": created, "updated": updated, "errors": errors}
 
 
 # ============================================================

@@ -490,6 +490,13 @@ export interface MetricDefinitionItem {
   unit?: string | null
 }
 
+export interface MetricImportResult {
+  total: number
+  created: number
+  updated: number
+  errors: Array<{ line: number; error: string }>
+}
+
 export interface LatestMetric {
   device_id: string
   interface_id: string | null

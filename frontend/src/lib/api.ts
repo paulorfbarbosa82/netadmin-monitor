@@ -66,6 +66,13 @@ class ApiClient {
     return response.data
   }
 
+  async upload<T>(url: string, formData: FormData) {
+    const response = await this.client.post<T>(url, formData, {
+      headers: { 'Content-Type': undefined },
+    })
+    return response.data
+  }
+
   async patch<T>(url: string, data?: unknown) {
     const response = await this.client.patch<T>(url, data)
     return response.data
@@ -189,6 +196,14 @@ export const endpoints = {
         api.get<LatestMetric[]>('/api/v1/monitoring/metrics/latest', { device_ids: deviceIds, metric_names: metricNames }),
     },
     definitions: (params?: Record<string, unknown>) => api.get<MetricDefinitionItem[]>('/api/v1/monitoring/definitions', params),
+    importDefinitions: (file: File) => {
+      const fd = new FormData(); fd.append('file', file)
+      return api.upload<MetricImportResult>('/api/v1/monitoring/definitions/import', fd)
+    },
+    importValues: (file: File) => {
+      const fd = new FormData(); fd.append('file', file)
+      return api.upload<MetricImportResult>('/api/v1/monitoring/metrics/import', fd)
+    },
     alertRules: {
       list: (params?: Record<string, unknown>) => api.get<AlertRule[]>('/api/v1/monitoring/alerts/rules', params),
       get: (id: string) => api.get<AlertRule>(`/api/v1/monitoring/alerts/rules/${id}`),
@@ -312,4 +327,5 @@ import type {
   AlertHistoryResponse,
   LatestMetric,
   MetricDefinitionItem,
+  MetricImportResult,
 } from '@/types/api'

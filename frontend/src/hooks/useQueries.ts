@@ -34,6 +34,7 @@ import type {
   ZabbixProblem,
   LatestMetric,
   MetricDefinitionItem,
+  MetricImportResult,
 } from '@/types/api'
 
 // ============================================================
@@ -362,6 +363,32 @@ export function useMetricDefinitions(
   return useQuery({
     queryKey: queryKeys.monitoring.definitions(params),
     queryFn: () => endpoints.monitoring.definitions(params),
+    ...options,
+  })
+}
+
+export function useImportMetricDefinitions(
+  options?: UseMutationOptions<MetricImportResult, Error, File>
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: endpoints.monitoring.importDefinitions,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['monitoring', 'definitions'] })
+    },
+    ...options,
+  })
+}
+
+export function useImportMetricValues(
+  options?: UseMutationOptions<MetricImportResult, Error, File>
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: endpoints.monitoring.importValues,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['monitoring', 'metrics'] })
+    },
     ...options,
   })
 }

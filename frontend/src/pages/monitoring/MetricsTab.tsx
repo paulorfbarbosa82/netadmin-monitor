@@ -1,8 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { useState } from "react"
-import { Search, RefreshCw, ChevronDown, Eye, BarChart2, TrendingUp, Download, Calendar, Clock } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Search, RefreshCw, ChevronDown, Eye, BarChart2, TrendingUp, Download, Calendar, Clock, Upload } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -14,23 +14,41 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { formatDistanceToNow } from "date-fns"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from "recharts"
 import { useDevices, useMetricDefinitions, useLatestMetrics } from "@/hooks/useQueries"
+import { MetricImportDialog } from "@/components/monitoring/MetricImportDialog"
 
 export function MetricsTab() {
   const [selectedDevices, setSelectedDevices] = useState<string[]>([])
   const [selectedMetrics, setSelectedMetrics] = useState<string[]>(["cpu_usage", "memory_usage", "interface_traffic_in", "interface_traffic_out"])
   const [timeRange, setTimeRange] = useState("1h")
   const [viewingDevice, setViewingDevice] = useState<any>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [metricsInitialized, setMetricsInitialized] = useState(false)
 
   const { data: devicesData } = useDevices({ page_size: 200 })
-  const { data: definitionsData } = useMetricDefinitions({ enabled: true })
+  const { data: definitionsData, refetch: refetchDefinitions } = useMetricDefinitions({ enabled: true })
 
   const allDevices = devicesData?.items || []
-  const allMetrics = definitionsData?.map(d => d.name) || ["cpu_usage", "memory_usage", "interface_traffic_in", "interface_traffic_out"]
+  const allMetrics = definitionsData?.length
+    ? definitionsData.map(d => d.name)
+    : ["cpu_usage", "memory_usage", "interface_traffic_in", "interface_traffic_out"]
 
-  const { data: latestMetrics } = useLatestMetrics(
+  const { data: latestMetrics, refetch: refetchLatest } = useLatestMetrics(
     selectedDevices,
     selectedMetrics
   )
+
+  useEffect(() => {
+    if (allDevices.length && selectedDevices.length === 0) {
+      setSelectedDevices(allDevices.map(d => d.id))
+    }
+  }, [allDevices.length])
+
+  useEffect(() => {
+    if (!metricsInitialized && definitionsData?.length) {
+      setSelectedMetrics(definitionsData.map(d => d.name).slice(0, 50))
+      setMetricsInitialized(true)
+    }
+  }, [definitionsData, metricsInitialized])
 
   const handleDeviceToggle = (id: string) => {
     setSelectedDevices(prev => prev.includes(id) ? prev.filter(d => d !== id) : [...prev, id])
@@ -64,7 +82,12 @@ export function MetricsTab() {
                 </SelectContent>
               </Select>
             </div>
-            <Button variant="outline" size="sm"><RefreshCw className="h-4 w-4 mr-2" /> Atualizar</Button>
+            <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+              <Upload className="h-4 w-4 mr-2" /> Importar
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => { refetchDefinitions(); refetchLatest() }}>
+              <RefreshCw className="h-4 w-4 mr-2" /> Atualizar
+            </Button>
           </div>
         </CardHeader>
         <CardContent>
@@ -84,7 +107,7 @@ export function MetricsTab() {
             <div>
               <label className="text-sm font-medium mb-2 block">Métricas ({selectedMetrics.length})</label>
               <div className="max-h-48 overflow-y-auto space-y-1 border rounded p-2">
-                {allMetrics.slice(0, 15).map(metric => (
+                {allMetrics.slice(0, 200).map(metric => (
                   <label key={metric} className="flex items-center gap-2 cursor-pointer text-sm">
                     <input type="checkbox" checked={selectedMetrics.includes(metric)} onChange={() => handleMetricToggle(metric)} className="h-4 w-4" />
                     <span>{metric}</span>
@@ -141,6 +164,8 @@ export function MetricsTab() {
           </CardContent>
         </Card>
       )}
+
+      <MetricImportDialog open={importOpen} onClose={() => setImportOpen(false)} />
     </div>
   )
 }
