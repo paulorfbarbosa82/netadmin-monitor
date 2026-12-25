@@ -1,19 +1,29 @@
 """
 NetAdmin Monitor - Interfaces API
 """
+import asyncio
+import time
+from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, func
+from sqlalchemy import String, cast, or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.crypto import decrypt_secret
 from app.core.database import get_db_session
 from app.models.inventory import Interface, Device, InterfaceType
 from app.models.monitoring import Metric
+from app.models.snmp import SnmpProfile
 from app.integrations.mikrotik_client import MikroTikClient
+from app.integrations.snmp_client import SnmpTarget, snmp_interfaces_for_host
 
 router = APIRouter()
+
+# Avoid hammering devices that do not answer SNMP on every list request.
+_SNMP_FAIL_CACHE: dict = {}  # device_id -> monotonic timestamp of last failed attempt
+_SNMP_FAIL_TTL = 600
 
 
 # ============================================================
@@ -47,7 +57,7 @@ class InterfaceResponse(BaseModel):
     poe_mode: Optional[str]
     poe_power: Optional[float]
     netbox_id: Optional[int]
-    last_sync: Optional[str]
+    last_sync: Optional[datetime]
 
 
 class InterfaceCreate(BaseModel):
@@ -93,6 +103,84 @@ class InterfaceMetricsResponse(BaseModel):
 # Routes
 # ============================================================
 
+async def _snmp_target(db: AsyncSession, community: Optional[str] = None) -> SnmpTarget:
+    """Use the first configured SNMP profile (or the public default)."""
+    try:
+        row = (await db.execute(select(SnmpProfile).order_by(SnmpProfile.name).limit(1))).scalar_one_or_none()
+        if row:
+            return SnmpTarget(
+                version=row.version,
+                community=community or decrypt_secret(row.community_enc) or "public",
+                port=row.port,
+                timeout=1.5,
+                retries=0,
+            )
+    except Exception:  # noqa: BLE001
+        pass
+    return SnmpTarget(community=community or "public", timeout=1.5, retries=0)
+
+
+async def _upsert_interfaces(db: AsyncSession, device_id: UUID, rows: List[dict]) -> int:
+    """Insert or update local interfaces discovered from a device."""
+    for row in rows:
+        name = (row.get("name") or "").strip()
+        if not name:
+            continue
+        existing = (
+            await db.execute(select(Interface).where(Interface.device_id == device_id, Interface.name == name))
+        ).scalar_one_or_none()
+        if existing:
+            for field in ("type", "enabled", "mtu", "mac_address", "speed", "description"):
+                if row.get(field) is not None and hasattr(existing, field):
+                    setattr(existing, field, row[field])
+            existing.last_sync = func.now()
+        else:
+            db.add(Interface(
+                device_id=device_id,
+                name=name,
+                type=row.get("type") or InterfaceType.OTHER,
+                enabled=row.get("enabled", True),
+                mtu=row.get("mtu") or 1500,
+                mac_address=row.get("mac_address"),
+                speed=row.get("speed"),
+                description=row.get("description"),
+                last_sync=func.now(),
+            ))
+    await db.commit()
+    return len(rows)
+
+
+async def _auto_sync_missing_interfaces(db: AsyncSession) -> None:
+    """Best-effort SNMP discovery for registered devices with no interfaces yet."""
+    now = time.monotonic()
+    candidates = [
+        d for d in (await db.execute(select(Device).where(Device.management_ip.isnot(None)).limit(20))).scalars().all()
+        if (now - _SNMP_FAIL_CACHE.get(str(d.id), 0)) > _SNMP_FAIL_TTL
+    ]
+    if not candidates:
+        return
+    counts = dict(
+        (str(r[0]), r[1])
+        for r in (await db.execute(
+            select(Interface.device_id, func.count(Interface.id)).group_by(Interface.device_id)
+        )).all()
+    )
+    pending = [d for d in candidates if counts.get(str(d.id), 0) == 0][:10]
+    if not pending:
+        return
+    target = await _snmp_target(db)
+    fast = SnmpTarget(version=target.version, community=target.community, port=target.port, timeout=1.2, retries=0)
+
+    async def probe(device: Device):
+        rows = await snmp_interfaces_for_host(str(device.management_ip), fast)
+        if rows:
+            await _upsert_interfaces(db, device.id, rows)
+        else:
+            _SNMP_FAIL_CACHE[str(device.id)] = time.monotonic()
+
+    await asyncio.gather(*(probe(d) for d in pending), return_exceptions=True)
+
+
 @router.get("", response_model=List[InterfaceResponse])
 async def list_interfaces(
     device_id: Optional[UUID] = None,
@@ -100,12 +188,16 @@ async def list_interfaces(
     enabled: Optional[bool] = None,
     vlan_id: Optional[int] = None,
     lag_id: Optional[UUID] = None,
+    search: Optional[str] = None,
     limit: int = Query(200, le=1000),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """List interfaces with filtering."""
+    """List interfaces with filtering (auto-discovers via SNMP when unfiltered)."""
+    if not any((device_id, type, enabled is not None, vlan_id, lag_id, search)):
+        await _auto_sync_missing_interfaces(db)
+
     stmt = select(Interface).order_by(Interface.device_id, Interface.name).limit(limit)
-    
+
     if device_id:
         stmt = stmt.where(Interface.device_id == device_id)
     if type:
@@ -116,7 +208,14 @@ async def list_interfaces(
         stmt = stmt.where(Interface.vlan_id == vlan_id)
     if lag_id:
         stmt = stmt.where(Interface.lag_id == lag_id)
-        
+    if search:
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(or_(
+            Interface.name.ilike(q),
+            Interface.description.ilike(q),
+            cast(Interface.mac_address, String).ilike(q),
+        ))
+
     result = await db.execute(stmt)
     return [InterfaceResponse.model_validate(i) for i in result.scalars().all()]
 
@@ -237,106 +336,86 @@ async def get_interface_metrics(
 @router.post("/{interface_id}/sync")
 async def sync_interface(
     interface_id: UUID,
+    community: Optional[str] = None,
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Sync interface with device via MikroTik API."""
+    """Sync one interface from the device (SNMP IF-MIB)."""
     result = await db.execute(select(Interface).where(Interface.id == interface_id))
     interface = result.scalar_one_or_none()
     if not interface:
         raise HTTPException(404, "Interface not found")
-        
+
     device_result = await db.execute(select(Device).where(Device.id == interface.device_id))
     device = device_result.scalar_one_or_none()
-    if not device:
-        raise HTTPException(400, "Parent device not found")
-        
-    if device.platform != "routeros" or not device.management_ip:
-        raise HTTPException(400, "Device does not support MikroTik sync")
-        
-    try:
-        async with MikroTikClient(
-            host=device.management_ip,
-            username="admin",
-            password="password",
-        ) as mtk:
-            iface_data = await mtk.get_interface(interface.name)
-            
-        # Update local interface
-        if iface_data:
-            interface.enabled = not iface_data.get("disabled", False)
-            interface.mtu = iface_data.get("mtu", interface.mtu)
-            interface.mac_address = iface_data.get("mac-address")
-            interface.speed = iface_data.get("speed")
-            interface.duplex = iface_data.get("duplex")
-            interface.last_sync = func.now()
-            await db.commit()
-            
-        return {"status": "synced", "data": iface_data}
-        
-    except Exception as e:
-        return {"status": "error", "error": str(e)}
+    if not device or not device.management_ip:
+        raise HTTPException(400, "Equipamento sem IP de gerência")
+
+    target = await _snmp_target(db, community=community)
+    rows = await snmp_interfaces_for_host(str(device.management_ip), target)
+    row = next((r for r in rows if r.get("name") == interface.name), None)
+    if row:
+        for field in ("type", "enabled", "mtu", "mac_address", "speed"):
+            if row.get(field) is not None and hasattr(interface, field):
+                setattr(interface, field, row[field])
+        interface.last_sync = func.now()
+        await db.commit()
+        return {"status": "synced", "data": row}
+    return {"status": "error", "error": "Interface não encontrada via SNMP"}
 
 
 @router.post("/bulk-sync")
 async def bulk_sync_interfaces(
     device_id: UUID,
+    community: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    api_port: Optional[int] = None,
     db: AsyncSession = Depends(get_db_session),
 ):
-    """Sync all interfaces for a device."""
+    """Sync all interfaces for a device (SNMP first, MikroTik REST fallback)."""
     device_result = await db.execute(select(Device).where(Device.id == device_id))
     device = device_result.scalar_one_or_none()
     if not device:
         raise HTTPException(404, "Device not found")
-        
-    if device.platform != "routeros" or not device.management_ip:
-        raise HTTPException(400, "Device does not support MikroTik sync")
-        
-    try:
-        async with MikroTikClient(
-            host=device.management_ip,
-            username="admin",
-            password="password",
-        ) as mtk:
-            interfaces_data = await mtk.get_interfaces()
-            
-        # Update local interfaces
-        for iface_data in interfaces_data:
-            iface_name = iface_data.get("name")
-            iface_result = await db.execute(
-                select(Interface).where(
-                    Interface.device_id == device_id,
-                    Interface.name == iface_name,
-                )
-            )
-            interface = iface_result.scalar_one_or_none()
-            
-            if interface:
-                interface.enabled = not iface_data.get("disabled", False)
-                interface.mtu = iface_data.get("mtu", interface.mtu)
-                interface.mac_address = iface_data.get("mac-address")
-                interface.speed = iface_data.get("speed")
-                interface.duplex = iface_data.get("duplex")
-                interface.last_sync = func.now()
-            else:
-                # Create new interface
-                new_interface = Interface(
-                    device_id=device_id,
-                    name=iface_name,
-                    type=_map_mikrotik_type(iface_data.get("type", "ether")),
-                    enabled=not iface_data.get("disabled", False),
-                    mtu=iface_data.get("mtu", 1500),
-                    mac_address=iface_data.get("mac-address"),
-                    speed=iface_data.get("speed"),
-                    duplex=iface_data.get("duplex"),
-                    last_sync=func.now(),
-                )
-                db.add(new_interface)
-                
-        await db.commit()
-        return {"status": "synced", "count": len(interfaces_data)}
-        
-    except Exception as e:
-        return {"status": "error", "error": str(e)}
+    if not device.management_ip:
+        raise HTTPException(400, "Cadastre o IP de gerência do equipamento")
+
+    # 1) SNMP works for any SNMP-enabled device without needing device credentials
+    target = await _snmp_target(db, community=community)
+    if api_port:
+        target.port = api_port
+    rows = await snmp_interfaces_for_host(str(device.management_ip), target)
+    if rows:
+        _SNMP_FAIL_CACHE.pop(str(device.id), None)
+        count = await _upsert_interfaces(db, device.id, rows)
+        return {"status": "synced", "count": count, "source": "snmp"}
+
+    _SNMP_FAIL_CACHE[str(device.id)] = time.monotonic()
+
+    # 2) Optional MikroTik REST API fallback (requires explicit credentials)
+    if device.platform == "routeros" and username and password:
+        try:
+            async with MikroTikClient(
+                host=str(device.management_ip),
+                username=username,
+                password=password,
+                api_port=api_port,
+            ) as mtk:
+                interfaces_data = await mtk.get_interfaces()
+            rest_rows = [{
+                "name": i.get("name"),
+                "type": _map_mikrotik_type(i.get("type", "ether")).value,
+                "enabled": not i.get("disabled", False),
+                "mtu": i.get("mtu", 1500),
+                "mac_address": i.get("mac-address"),
+                "speed": i.get("speed"),
+            } for i in interfaces_data if i.get("name")]
+            count = await _upsert_interfaces(db, device.id, rest_rows)
+            return {"status": "synced", "count": count, "source": "mikrotik_rest"}
+        except Exception as e:  # noqa: BLE001
+            return {"status": "error", "error": f"SNMP e MikroTik REST falharam: {e}"}
+
+    return {"status": "error", "error": "SNMP não respondeu. Informe a community SNMP ou credenciais MikroTik REST."}
 
 
 def _map_mikrotik_type(mt_type: str) -> InterfaceType:

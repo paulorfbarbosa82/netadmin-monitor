@@ -103,8 +103,21 @@ export function InterfacesPage() {
     onError: (e) => toast.error(e.message),
   })
 
-  const syncMutation = useSyncInterface()
-  const bulkSyncMutation = useBulkSyncInterfaces()
+  const syncMutation = useSyncInterface({
+    onSuccess: (res: any) => {
+      if (res?.status === "error") toast.error(res.error || "Falha ao sincronizar interface")
+      else { toast.success("Interface sincronizada"); refetch() }
+    },
+    onError: (e) => toast.error(e.message),
+  })
+
+  const bulkSyncMutation = useBulkSyncInterfaces({
+    onSuccess: (res: any) => {
+      if (res?.status === "error") toast.error(res.error || "Falha ao sincronizar interfaces")
+      else { toast.success(`Interfaces sincronizadas (${res?.count ?? 0})`); refetch() }
+    },
+    onError: (e) => toast.error(e.message),
+  })
 
   const handleCreateSubmit = (data: InterfaceFormData) => createMutation.mutate(data)
   const handleUpdateSubmit = (data: InterfaceFormData) => editingInterface && updateMutation.mutate({ id: editingInterface.id, data })
@@ -196,8 +209,19 @@ export function InterfacesPage() {
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <Wifi className="h-12 w-12 text-muted-foreground mb-4" />
               <h3 className="text-lg font-medium">Nenhuma interface encontrada</h3>
-              <p className="text-muted-foreground">Interfaces são sincronizadas automaticamente dos dispositivos</p>
-              <Button className="mt-4" onClick={() => setIsCreateDialogOpen(true)}><Plus className="h-4 w-4 mr-2" /> Criar Manual</Button>
+              <p className="text-muted-foreground">
+                {devices.length
+                  ? "Não foi possível consultar as interfaces via SNMP dos equipamentos cadastrados."
+                  : "Cadastre um equipamento ou crie uma interface manualmente."}
+              </p>
+              <div className="mt-4 flex gap-2">
+                {bulkSyncDeviceId && (
+                  <Button variant="outline" onClick={() => bulkSyncMutation.mutate(bulkSyncDeviceId)} disabled={bulkSyncMutation.isPending}>
+                    <RefreshCw className={cn("h-4 w-4 mr-2", bulkSyncMutation.isPending && "animate-spin")} /> Tentar Sincronizar (SNMP)
+                  </Button>
+                )}
+                <Button onClick={() => setIsCreateDialogOpen(true)}><Plus className="h-4 w-4 mr-2" /> Criar Manual</Button>
+              </div>
             </div>
           ) : (
             <div className="overflow-x-auto">

@@ -9,7 +9,7 @@ from typing import AsyncIterator, Dict, Iterable, List, Optional
 
 from pyasn1.type.univ import ObjectIdentifier
 from pysnmp.hlapi.v3arch.asyncio import (
-    CommunityData, ContextData, ObjectIdentity, ObjectType, SnmpEngine, UdpTransportTarget, get_cmd,
+    CommunityData, ContextData, ObjectIdentity, ObjectType, SnmpEngine, UdpTransportTarget, bulk_cmd, get_cmd, next_cmd,
 )
 
 logger = logging.getLogger(__name__)
@@ -172,6 +172,134 @@ async def snmp_get_system(engine: SnmpEngine, ip: str, t: SnmpTarget) -> Optiona
         sys_uptime_seconds=uptime, sys_location=raw["sys_location"], sys_contact=raw["sys_contact"],
         vendor=vendor, suggested_role=suggest_role(raw["sys_descr"], vendor),
     )
+
+
+_IF_TABLE_PREFIX = "1.3.6.1.2.1.2.2.1"
+_IF_COLUMNS = {
+    "2": "name",            # ifDescr
+    "3": "if_type",         # ifType
+    "4": "mtu",             # ifMtu
+    "5": "speed",           # ifSpeed
+    "6": "mac_address",     # ifPhysAddress
+    "7": "admin_status",    # ifAdminStatus
+    "8": "oper_status",     # ifOperStatus
+}
+
+
+def _normalize_mac(raw: Optional[str]) -> Optional[str]:
+    """Convert a SNMP ifPhysAddress prettyPrint value to 'aa:bb:cc:dd:ee:ff'."""
+    if not raw:
+        return None
+    hex_str = raw.strip().lower().removeprefix("0x").replace(":", "").replace(" ", "")
+    if not hex_str or len(hex_str) % 2 or len(hex_str) > 12 or any(c not in "0123456789abcdef" for c in hex_str):
+        return None
+    mac = ":".join(hex_str[i:i + 2] for i in range(0, len(hex_str), 2))
+    return None if mac == "00:00:00:00:00:00" else mac
+
+
+async def snmp_get_interfaces(engine: SnmpEngine, ip: str, t: SnmpTarget) -> List[Dict]:
+    """Walk IF-MIB ifTable and return normalized interface rows, or [] on failure."""
+    try:
+        transport = await UdpTransportTarget.create((ip, t.port), timeout=t.timeout, retries=t.retries)
+        community = CommunityData(t.community, mpModel=0 if t.version == "v1" else 1)
+        oid = ObjectIdentity(_IF_TABLE_PREFIX)
+        rows: Dict[str, Dict] = {}
+        for _ in range(100):
+            if t.version == "v1":
+                err_ind, err_stat, _idx, binds = await next_cmd(
+                    engine, community, transport, ContextData(), ObjectType(oid)
+                )
+            else:
+                err_ind, err_stat, _idx, binds = await bulk_cmd(
+                    engine, community, transport, ContextData(), 0, 30, ObjectType(oid)
+                )
+            if err_ind or err_stat or not binds:
+                break
+            done = False
+            for name, value in binds:
+                oid_str = str(name).lstrip(".")
+                if not oid_str.startswith(_IF_TABLE_PREFIX + "."):
+                    done = True
+                    break
+                if "endOfMibView" in value.prettyPrint():
+                    done = True
+                    break
+                rest = oid_str[len(_IF_TABLE_PREFIX) + 1:]
+                column, _, index = rest.partition(".")
+                if column in _IF_COLUMNS and index and index.replace(".", "").isdigit():
+                    rows.setdefault(index, {})[_IF_COLUMNS[column]] = _text(value)
+                oid = ObjectIdentity(oid_str)
+            if done:
+                break
+    except Exception as exc:  # noqa: BLE001 (DNS/socket errors)
+        logger.debug("snmp_interfaces_error ip=%s err=%s", ip, exc)
+        return []
+
+    out = []
+    for index, row in sorted(rows.items(), key=lambda kv: [int(p) for p in kv[0].split(".")]):
+        name = (row.get("name") or "").strip()
+        if not name:
+            continue
+        out.append({
+            "if_index": index,
+            "name": name,
+            "type": _map_if_type(row.get("if_type"), name),
+            "enabled": row.get("admin_status") != "2",
+            "oper_status": row.get("oper_status"),
+            "mtu": _to_int(row.get("mtu"), 1500),
+            "speed": _to_int(row.get("speed")),
+            "mac_address": _normalize_mac(row.get("mac_address")),
+        })
+    return out
+
+
+def _to_int(value: Optional[str], default: Optional[int] = None) -> Optional[int]:
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _map_if_type(if_type: Optional[str], name: str) -> str:
+    """Map IANA ifType (and name hints) to the local InterfaceType enum values."""
+    codes = {
+        "6": "ethernet", "7": "ethernet", "17": "ethernet", "62": "ethernet",
+        "24": "loopback", "53": "virtual", "71": "wireless", "135": "vlan",
+        "136": "vlan", "161": "lag", "209": "bridge", "23": "ppp", "9": "ppp",
+        "131": "tunnel", "166": "virtual", "199": "vxlan", "205": "virtual",
+    }
+    value = codes.get((if_type or "").strip(), "other")
+    n = name.lower()
+    if value in ("other", "ethernet"):
+        if n.startswith(("sfp", "qsfp")) or "sfp+" in n:
+            return "sfp+" if "sfp+" in n or "qsfp" in n else "sfp"
+        if n.startswith(("vlan", "veth")) or ".vlan" in n:
+            return "vlan"
+        if n.startswith(("bridge", "br-")):
+            return "bridge"
+        if n.startswith(("bond", "lag", "ae")):
+            return "lag"
+        if n.startswith(("lo", "loopback")):
+            return "loopback"
+        if "pppoe" in n:
+            return "pppoe"
+        if n.startswith(("ppp", "wg", "zerotier")):
+            return "virtual"
+        if n.startswith(("wlan", "wifi")):
+            return "wireless"
+    return value
+
+
+async def snmp_interfaces_for_host(ip: str, t: SnmpTarget) -> List[Dict]:
+    """Convenience helper with its own SnmpEngine lifecycle."""
+    engine = SnmpEngine()
+    try:
+        return await snmp_get_interfaces(engine, ip, t)
+    finally:
+        try:
+            engine.close_dispatcher()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def discover(
