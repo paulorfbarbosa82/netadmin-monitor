@@ -28,6 +28,7 @@ Sistema completo de gestão e monitoramento de equipamentos de rede para provedo
 - **Beesweb** (ISP Management - browser automation)
 - **OLTs**: Huawei, FiberHome, Intelbras (SNMP/CLI)
 - **Ubiquiti/UniFi** (UCG, UDM, UniFi OS e UniFi Controller) via conta local de gerência (usuário/senha)
+- **SNMP** (v1/v2c) — descoberta de dispositivos, interfaces e coleta de métricas IF-MIB
 
 ## Estrutura do Projeto
 
@@ -133,6 +134,32 @@ poetry run alembic upgrade head
 - Mapa interativo (React Flow)
 - Vizinhos por dispositivo
 
+### Suporte
+- Links de suporte por e-mail (`paulo@pbarbosa.net.br`) e WhatsApp (`wa.me/551498373978`)
+- Página de Ajuda com verificações rápidas, botões de contato no header, About/Login e `ErrorBoundary`
+- Guia para associar o protocolo `winbox://` ao executável do WinBox (registro manual no Windows via `.reg` e no Linux via `.desktop` + `xdg-mime`)
+
+### Acesso a Equipamentos
+- Acesso por perfil (switch SSH/browser, MikroTik WinBox/WebFig, Windows RDP, Linux SSH), manual e SNMP importado
+- Nunca armazena senhas; detecção automática por role/plataforma/SNMP `sysDescr`
+- Endpoint `GET /api/v1/devices/{id}/access` com opções de acesso (`access_profile` + `auto`)
+
+### Interfaces
+- Grid exibindo interfaces de todos os equipamentos cadastrados, com combobox de dispositivos (`"Todos"` preselecionado)
+- Descoberta automática de interfaces via SNMP v2c IF-MIB (`public`), bulk-sync SNMP-first
+- Ação **Monitorar** no grid: habilita coleta periódica SNMP (a cada 60s) das interfaces marcadas, gravando `interface_traffic_in/out` (Mbps), erros e status operacional em TimescaleDB
+- Endpoints: `POST /api/v1/interfaces/{id}/monitor`, `POST /api/v1/interfaces/monitor/collect`
+- Migração idempotente `010_interface_monitoring.sql` adiciona `monitored` e `snmp_if_index` a `inventory.interfaces`
+
+### Monitoramento
+- Importação de definições e valores de métricas via CSV/JSON (upsert por `name` e `time`+`device_id`+`metric_name`), aceitando `,` ou `;`
+- Catálogo base compartilhado (`DEFAULT_METRIC_NAMES`): `cpu_usage`, `memory_usage` (`%`) e `interface_traffic_in/out` (`Mbps`)
+- Endpoint `GET /api/v1/monitoring/metric-names` retorna nomes base + importados + regras de alerta
+- Gráficos em `%` (CPU/memória) e Mbps (tráfego) com dados reais de `/metrics/query` (fallback de amostra)
+- Regras de alerta com combobox de métrica preenchido pelo catálogo unificado
+
+### Configuração
+
 ### Integração ISP (Beesweb)
 - Lookup clientes (telefone, CPF, contrato, login)
 - Sincronização PPPoE/Hotspot
@@ -150,7 +177,7 @@ poetry run alembic upgrade head
 ## Arquitetura de Dados
 
 ### Schemas Principais
-- `inventory` - Sites, Devices, Interfaces, IPs, VLANs, Cables, Racks
+- `inventory` - Sites, Devices, Interfaces (com `monitored` e `snmp_if_index`), IPs, VLANs, Cables, Racks
 - `monitoring` - Metrics (TimescaleDB hypertable), Alerts, Maintenance
 - `config` - Backups, Changes, Templates, Golden Configs, Compliance
 - `integrations` - Sources, Sync Jobs, Entity Mappings, Beesweb, MikroTik, OLTs, Topology
