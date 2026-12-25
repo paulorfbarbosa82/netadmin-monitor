@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.catalog import slugify
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.database import db, get_db_session
+from app.core.device_access import AccessProfile, detect_platform_from_snmp
 from app.integrations.snmp_client import SnmpTarget, discover, expand_targets, snmp_get_system
 from app.models.inventory import Device, DeviceRole, DeviceType, Site
 from app.models.snmp import DiscoveredDevice, DiscoveryScan, SnmpProfile
@@ -321,6 +322,7 @@ class ImportIn(BaseModel):
     site_id: UUID
     device_type_id: Optional[UUID] = None   # default: "<vendor> / Genérico (SNMP)"
     role: Optional[DeviceRole] = None       # default: suggested by discovery
+    access_profile: Optional[AccessProfile] = None  # default: auto-detect from SNMP sysDescr/vendor
 
 
 @router.post("/discovered/import")
@@ -364,9 +366,13 @@ async def import_discovered(body: ImportIn, session: AsyncSession = Depends(get_
             n += 1
             slug = f"{base_slug}-{n}"
         profile = profiles.get(d.profile_id) if d.profile_id else None
+        platform = detect_platform_from_snmp(d.sys_descr, d.vendor)
+        role = body.role or DeviceRole(d.suggested_role if d.suggested_role in DeviceRole._value2member_map_ else "other")
         device = Device(name=name, slug=slug, site_id=body.site_id, device_type_id=dtype.id,
-                        role=body.role or DeviceRole(d.suggested_role if d.suggested_role in DeviceRole._value2member_map_ else "other"),
+                        role=role,
                         management_ip=ip, management_protocol="snmp", management_port=profile.port if profile else 161,
+                        platform=platform,
+                        access_profile=body.access_profile.value if body.access_profile else "auto",
                         description=(d.sys_descr or "")[:500] or None)
         session.add(device)
         await session.flush()

@@ -3,12 +3,12 @@
 import { cn } from "@/lib/utils"
 import * as React from "react"
 import { useTheme } from "next-themes"
-import { Moon, Sun, Bell, Search, User, LogOut, Menu, X } from "lucide-react"
+import { Moon, Sun, Bell, Search, User, LogOut, Menu, X, HelpCircle } from "lucide-react"
 import { useUIStore } from "@/store/uiStore"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuLabel } from "@/components/ui/dropdown-menu"
 import { Badge } from "@/components/ui/badge"
-import { useNavigate } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 import { useAuth } from "@/hooks/useAuth"
 import { AccountDialog } from "@/components/account/AccountDialog"
 import { Separator } from "@/components/ui/separator"
@@ -62,6 +62,13 @@ export function Header() {
 
         <Separator orientation="vertical" className="h-6 hidden sm:block" />
 
+        {/* Help / support */}
+        <Button asChild variant="ghost" size="icon" title="Ajuda e suporte">
+          <Link to="/help" aria-label="Ajuda e suporte">
+            <HelpCircle className="h-5 w-5" />
+          </Link>
+        </Button>
+
         {/* Theme toggle */}
         <Button
           variant="ghost"
@@ -97,7 +104,7 @@ export function Header() {
             <DropdownMenuLabel className="font-normal">
               <div className="flex flex-col space-y-1">
                 <p className="text-sm font-medium">{authUser?.full_name || authUser?.username}</p>
-                <p className="text-xs text-muted-foreground">{authUser?.email || authUser?.groups.join(", ")}</p>
+                <p className="text-xs text-muted-foreground">{authUser?.email || (authUser?.groups ?? []).join(", ")}</p>
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />

@@ -13,6 +13,7 @@ import { AlertCircle, Lock, User, Eye, EyeOff, ShieldCheck } from "lucide-react"
 import { useAuth } from "@/hooks/useAuth"
 import { toast } from "react-hot-toast"
 import { MfaSetupPanel } from "@/components/account/MfaSetupPanel"
+import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_DISPLAY, buildSupportEmailHref, buildSupportWhatsAppHref } from "@/lib/support"
 
 const loginSchema = z.object({
   username: z.string().min(1, "Usuário é obrigatório"),
@@ -167,6 +168,21 @@ export function LoginPage() {
           <div className="mt-6 text-center text-sm text-muted-foreground">
             <p>NetAdmin Monitor v0.1.0</p>
             <p className="mt-1">Sistema de Gestão de Rede para Provedores ISP</p>
+            <p className="mt-3">
+              Problemas para entrar?{" "}
+              <a href={buildSupportEmailHref()} className="underline hover:text-foreground">
+                {SUPPORT_EMAIL}
+              </a>
+              {" · "}
+              <a
+                href={buildSupportWhatsAppHref()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:text-foreground"
+              >
+                WhatsApp {SUPPORT_WHATSAPP_DISPLAY}
+              </a>
+            </p>
           </div>
         </CardContent>
       </Card>

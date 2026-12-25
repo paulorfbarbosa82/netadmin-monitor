@@ -3,6 +3,7 @@ import { endpoints } from '@/lib/api'
 import type { SiteItem, DeviceTypeItem, SnmpProfile, SnmpProfileInput, DiscoveryScan, DiscoveredDevice } from '@/lib/api'
 import type {
   Device,
+  DeviceAccessInfo,
   DeviceCreate,
   DeviceUpdate,
   Interface,
@@ -45,6 +46,7 @@ export const queryKeys = {
     list: (params?: Record<string, unknown>) => ['devices', 'list', params] as const,
     detail: (id: string) => ['devices', 'detail', id] as const,
     interfaces: (id: string) => ['devices', id, 'interfaces'] as const,
+    access: (id: string) => ['devices', id, 'access'] as const,
   },
   interfaces: {
     all: ['interfaces'] as const,
@@ -159,6 +161,18 @@ export function useDeviceInterfaces(
   return useQuery({
     queryKey: queryKeys.devices.interfaces(deviceId),
     queryFn: () => endpoints.devices.interfaces(deviceId),
+    enabled: !!deviceId,
+    ...options,
+  })
+}
+
+export function useDeviceAccess(
+  deviceId: string,
+  options?: UseQueryOptions<DeviceAccessInfo>
+) {
+  return useQuery({
+    queryKey: queryKeys.devices.access(deviceId),
+    queryFn: () => endpoints.devices.access(deviceId),
     enabled: !!deviceId,
     ...options,
   })
@@ -997,6 +1011,6 @@ export function useDiscovered(scanId?: string, running = false) {
 }
 export const useStartScan = (o?: UseMutationOptions<DiscoveryScan, Error, { name?: string; targets: string; profile_ids: string[] }>) => snmpMutation(endpoints.snmp.startScan, [['snmp', 'scans']], o)
 export const useDeleteScan = (o?: UseMutationOptions<unknown, Error, string>) => snmpMutation(endpoints.snmp.deleteScan, [['snmp', 'scans']], o)
-export const useImportDiscovered = (o?: UseMutationOptions<Awaited<ReturnType<typeof endpoints.snmp.importDiscovered>>, Error, { ids: string[]; site_id: string; role?: string }>) =>
+export const useImportDiscovered = (o?: UseMutationOptions<Awaited<ReturnType<typeof endpoints.snmp.importDiscovered>>, Error, { ids: string[]; site_id: string; role?: string; access_profile?: string }>) =>
   snmpMutation(endpoints.snmp.importDiscovered, [['snmp', 'discovered'], ['devices']], o)
 export const useIgnoreDiscovered = (o?: UseMutationOptions<{ updated: number }, Error, { ids: string[]; ignored: boolean }>) => snmpMutation(endpoints.snmp.ignoreDiscovered, [['snmp', 'discovered']], o)

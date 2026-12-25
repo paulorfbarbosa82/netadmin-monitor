@@ -7,6 +7,7 @@ import { Toaster } from 'react-hot-toast'
 import { ThemeProvider } from 'next-themes'
 
 import App from './App'
+import { ErrorBoundary } from './components/support/ErrorBoundary'
 import './index.css'
 
 const queryClient = new QueryClient({
@@ -25,7 +26,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-          <App />
+          <ErrorBoundary>
+            <App />
+          </ErrorBoundary>
           <Toaster
             position="bottom-right"
             toastOptions={{

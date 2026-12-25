@@ -14,6 +14,7 @@ import { IntegrationsPage } from "@/pages/IntegrationsPage"
 import { SnmpPage } from "@/pages/SnmpPage"
 import { UsersPage } from "@/pages/UsersPage"
 import { AboutPage } from "@/pages/AboutPage"
+import { HelpPage } from "@/pages/HelpPage"
 import { hasPermission } from "@/lib/authApi"
 import { LoginPage } from "@/pages/LoginPage"
 import { useAuth } from "@/hooks/useAuth"
@@ -83,6 +84,7 @@ export default function App() {
         <Route path="/snmp" element={<Guard resource="snmp"><SnmpPage /></Guard>} />
         <Route path="/integrations" element={<Guard resource="integrations"><IntegrationsPage /></Guard>} />
         <Route path="/about" element={<AboutPage />} />
+        <Route path="/help" element={<HelpPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

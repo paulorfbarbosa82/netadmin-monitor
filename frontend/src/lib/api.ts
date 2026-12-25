@@ -147,7 +147,7 @@ export const endpoints = {
     startScan: (d: { name?: string; targets: string; profile_ids: string[] }) => api.post<DiscoveryScan>('/api/v1/snmp/scans', d),
     deleteScan: (id: string) => api.delete(`/api/v1/snmp/scans/${id}`),
     discovered: (scan_id: string) => api.get<DiscoveredDevice[]>('/api/v1/snmp/discovered', { scan_id }),
-    importDiscovered: (d: { ids: string[]; site_id: string; role?: string }) =>
+    importDiscovered: (d: { ids: string[]; site_id: string; role?: string; access_profile?: string }) =>
       api.post<{ imported: number; skipped: number; devices: { id: string; name: string; ip: string }[] }>('/api/v1/snmp/discovered/import', d),
     ignoreDiscovered: (d: { ids: string[]; ignored: boolean }) => api.post<{ updated: number }>('/api/v1/snmp/discovered/ignore', d),
   },
@@ -168,6 +168,7 @@ export const endpoints = {
     update: (id: string, data: DeviceUpdate) => api.patch<Device>(`/api/v1/devices/${id}`, data),
     delete: (id: string) => api.delete(`/api/v1/devices/${id}`),
     sync: (id: string) => api.post(`/api/v1/devices/${id}/sync`),
+    access: (id: string) => api.get<DeviceAccessInfo>(`/api/v1/devices/${id}/access`),
     interfaces: (id: string) => api.get<Interface[]>(`/api/v1/devices/${id}/interfaces`),
   },
   interfaces: {
@@ -243,6 +244,10 @@ export const endpoints = {
       syncJobs: (id: string, params?: Record<string, unknown>) => api.get<SyncJob[]>(`/api/v1/integrations/sources/${id}/sync-jobs`, params),
       triggerSync: (id: string, jobType?: string) => api.post(`/api/v1/integrations/sources/${id}/sync`, { job_type: jobType }),
     },
+    notifications: {
+      getSettings: () => api.get<{ settings: Record<string, any> }>('/api/v1/integrations/notifications/settings'),
+      updateSettings: (data: Record<string, any>) => api.put<{ settings: Record<string, any>; saved: boolean }>('/api/v1/integrations/notifications/settings', data),
+    },
     beesweb: {
       clients: (sourceId: string, params?: Record<string, unknown>) => api.get<BeeswebClient[]>(`/api/v1/integrations/beesweb/clients`, { source_id: sourceId, ...params }),
     },
@@ -275,6 +280,7 @@ export const endpoints = {
 // Import types for endpoints
 import type {
   Device,
+  DeviceAccessInfo,
   DeviceCreate,
   DeviceUpdate,
   Interface,

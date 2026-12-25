@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   Network,
   ChevronDown,
+  ExternalLink,
 } from "lucide-react"
 import { format } from "date-fns"
 import { useDevices, useCreateDevice, useUpdateDevice, useDeleteDevice, useSyncDevice, useSites, useDeviceTypes } from "@/hooks/useQueries"
@@ -37,6 +38,16 @@ import { z } from "zod"
 import { cn, getStatusColor } from "@/lib/utils"
 import { toast } from "react-hot-toast"
 import { SitesManager, DeviceTypesManager } from "@/components/CatalogManager"
+import { DeviceAccessDialog } from "@/components/devices/DeviceAccessDialog"
+
+const requiredPort = (fallback: number) => z.preprocess(
+  v => (v === "" || v === null || v === undefined ? fallback : Number(v)),
+  z.number().int().min(1).max(65535),
+)
+const optionalPort = z.preprocess(
+  v => (v === "" || v === null || v === undefined ? undefined : Number(v)),
+  z.number().int().min(1).max(65535).optional(),
+)
 
 const deviceSchema = z.object({
   name: z.string().min(1, "Nome é obrigatório"),
@@ -45,11 +56,19 @@ const deviceSchema = z.object({
   role: z.enum(["router", "switch", "firewall", "olt", "access_point", "server", "load_balancer", "controller", "other"]),
   status: z.enum(["active", "maintenance", "decommissioned", "staging", "offline"]),
   management_ip: z.string().optional(),
-  management_port: z.number().default(22),
+  management_port: requiredPort(22),
   management_protocol: z.string().default("ssh"),
   platform: z.string().optional(),
   serial_number: z.string().optional(),
   asset_tag: z.string().optional(),
+  access_profile: z.enum(["auto", "switch", "mikrotik", "windows", "linux", "other"]).default("auto"),
+  access_username: z.string().optional(),
+  ssh_port: requiredPort(22),
+  web_scheme: z.enum(["http", "https"]).default("https"),
+  web_port: optionalPort,
+  web_url: z.string().optional(),
+  winbox_port: requiredPort(8291),
+  rdp_port: requiredPort(3389),
 })
 
 type DeviceFormData = z.infer<typeof deviceSchema>
@@ -63,6 +82,7 @@ export function DevicesPage() {
   const [roleFilter, setRoleFilter] = useState("")
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
   const [editingDevice, setEditingDevice] = useState<any>(null)
+  const [accessDeviceId, setAccessDeviceId] = useState<string | null>(null)
 
   const { data: devicesData, isLoading, refetch } = useDevices({
     search: search || undefined,
@@ -270,6 +290,9 @@ export function DevicesPage() {
                             <DropdownMenuItem onClick={() => navigate(`/devices/${device.id}`)}>
                               <Eye className="h-4 w-4 mr-2" /> Visualizar
                             </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setAccessDeviceId(device.id)}>
+                              <ExternalLink className="h-4 w-4 mr-2" /> Acessar equipamento
+                            </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => handleEdit(device)}>
                               <Edit className="h-4 w-4 mr-2" /> Editar
                             </DropdownMenuItem>
@@ -302,6 +325,8 @@ export function DevicesPage() {
           />
         </DialogContent>
       </Dialog>
+
+      <DeviceAccessDialog deviceId={accessDeviceId} onClose={() => setAccessDeviceId(null)} />
     </div>
   )
 }
@@ -319,6 +344,11 @@ function DeviceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: Devic
       status: "active",
       management_port: 22,
       management_protocol: "ssh",
+      access_profile: "auto",
+      ssh_port: 22,
+      web_scheme: "https",
+      winbox_port: 8291,
+      rdp_port: 3389,
     },
   })
 
@@ -504,6 +534,136 @@ function DeviceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: Devic
                 <FormLabel>Tag de Ativo</FormLabel>
                 <FormControl>
                   <Input {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <div className="sm:col-span-2 border-t pt-4">
+            <p className="text-sm font-medium">Acesso ao equipamento</p>
+            <p className="text-xs text-muted-foreground">
+              Define como o dispositivo é acessado (SSH/navegador, WinBox/WebFig ou RDP). O tipo automático detecta pela plataforma e função.
+            </p>
+          </div>
+          <FormField
+            control={form.control}
+            name="access_profile"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Tipo de acesso</FormLabel>
+                <Select onValueChange={field.onChange} value={field.value}>
+                  <FormControl>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Detectar automaticamente" />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    <SelectItem value="auto">Automático (detectar)</SelectItem>
+                    <SelectItem value="switch">Switch L2/L3 (SSH ou navegador)</SelectItem>
+                    <SelectItem value="mikrotik">MikroTik (WinBox ou WebFig)</SelectItem>
+                    <SelectItem value="windows">Servidor Windows (RDP)</SelectItem>
+                    <SelectItem value="linux">Servidor Linux (SSH)</SelectItem>
+                    <SelectItem value="other">Genérico (SSH, RDP e navegador)</SelectItem>
+                  </SelectContent>
+                </Select>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="access_username"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Usuário de acesso (opcional)</FormLabel>
+                <FormControl>
+                  <Input placeholder="admin" {...field} value={field.value ?? ""} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="ssh_port"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Porta SSH</FormLabel>
+                <FormControl>
+                  <Input type="number" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="web_scheme"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Protocolo Web preferido</FormLabel>
+                <Select onValueChange={field.onChange} value={field.value}>
+                  <FormControl>
+                    <SelectTrigger>
+                      <SelectValue placeholder="https" />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    <SelectItem value="https">HTTPS</SelectItem>
+                    <SelectItem value="http">HTTP</SelectItem>
+                  </SelectContent>
+                </Select>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="web_port"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Porta Web (opcional)</FormLabel>
+                <FormControl>
+                  <Input type="number" placeholder="padrão 80/443" {...field} value={field.value ?? ""} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="winbox_port"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Porta WinBox</FormLabel>
+                <FormControl>
+                  <Input type="number" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="rdp_port"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Porta RDP</FormLabel>
+                <FormControl>
+                  <Input type="number" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="web_url"
+            render={({ field }) => (
+              <FormItem className="sm:col-span-2">
+                <FormLabel>URL de gerenciamento personalizada (opcional)</FormLabel>
+                <FormControl>
+                  <Input placeholder="https://10.0.0.1:8443" {...field} value={field.value ?? ""} />
                 </FormControl>
                 <FormMessage />
               </FormItem>

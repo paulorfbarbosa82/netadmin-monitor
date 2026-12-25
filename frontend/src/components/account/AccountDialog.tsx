@@ -70,7 +70,7 @@ export function AccountDialog({ open, onClose }: { open: boolean; onClose: () =>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Minha conta</DialogTitle>
-          <DialogDescription>{user.full_name || user.username} • {user.groups.join(", ") || "sem grupo"}</DialogDescription>
+          <DialogDescription>{user.full_name || user.username} • {(user.groups ?? []).join(", ") || "sem grupo"}</DialogDescription>
         </DialogHeader>
 
         <section className="space-y-3">

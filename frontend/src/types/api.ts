@@ -21,6 +21,14 @@ export interface Device {
   management_ip: string | null
   management_port: number
   management_protocol: string
+  access_profile: AccessProfile
+  access_username: string | null
+  ssh_port: number
+  web_scheme: 'http' | 'https'
+  web_port: number | null
+  web_url: string | null
+  winbox_port: number
+  rdp_port: number
   platform: string | null
   version: string | null
   serial_number: string | null
@@ -32,6 +40,29 @@ export interface Device {
   tags: string[]
   created_at: string
   updated_at: string
+}
+
+export type AccessProfile = 'auto' | 'switch' | 'mikrotik' | 'windows' | 'linux' | 'other'
+
+export interface DeviceAccessOption {
+  id: string
+  label: string
+  kind: 'ssh' | 'web' | 'winbox' | 'rdp'
+  url: string
+  command: string
+  hint: string
+  port: number | null
+}
+
+export interface DeviceAccessInfo {
+  device_id: string
+  name: string
+  management_ip: string | null
+  profile: Exclude<AccessProfile, 'auto'>
+  profile_label: string
+  source: 'manual' | 'detectado'
+  options: DeviceAccessOption[]
+  message: string | null
 }
 
 export type DeviceRole =

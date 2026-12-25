@@ -14,6 +14,7 @@ from app.models.integrations import (
     Source, SyncJob, EntityMapping, BeeswebClient, MikroTikSession, OltOnu, TopologyLink,
     IntegrationType, IntegrationStatus, SyncStatus, SyncTrigger
 )
+from app.models.audit import SystemSetting
 from app.models.inventory import Device
 from app.integrations.zabbix_client import ZabbixClient
 from app.integrations.netbox_client import NetBoxClient
@@ -88,6 +89,125 @@ class BeeswebClientResponse(BaseModel):
     connection_status: Optional[str]
     pppoe_username: Optional[str]
     onu_serial: Optional[str]
+
+
+class NotificationSettingsPayload(BaseModel):
+    discord: dict = {}
+    telegram: dict = {}
+    hermes_agent: dict = {}
+    claude: dict = {}
+
+
+NOTIFICATION_SETTING_KEYS = {
+    "discord": "integrations.discord",
+    "telegram": "integrations.telegram",
+    "hermes_agent": "integrations.hermes_agent",
+    "claude": "integrations.claude",
+}
+
+NOTIFICATION_DEFAULTS = {
+    "discord": {"enabled": False, "webhook_url": "", "username": "NetAdmin Monitor", "avatar_url": ""},
+    "telegram": {"enabled": False, "bot_token": "", "chat_id": "", "api_base_url": "https://api.telegram.org"},
+    "hermes_agent": {"enabled": False, "base_url": "", "api_key": "", "agent_id": "", "webhook_secret": ""},
+    "claude": {"enabled": False, "api_key": "", "model": "claude-sonnet-4-20250514", "base_url": "https://api.anthropic.com", "max_tokens": 1024},
+}
+
+SECRET_FIELDS = {"webhook_url", "bot_token", "api_key", "webhook_secret"}
+
+
+def _mask_secret(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    value = str(value)
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:4]}...{value[-4:]}"
+
+
+def _mask_settings_payload(data: dict) -> dict:
+    masked = {}
+    for name, cfg in data.items():
+        cfg = dict(cfg or {})
+        out = {}
+        for k, v in cfg.items():
+            if k in SECRET_FIELDS and isinstance(v, str) and v:
+                out[k] = _mask_secret(v)
+                out[f"{k}_configured"] = True
+            else:
+                out[k] = v
+                if k in SECRET_FIELDS:
+                    out[f"{k}_configured"] = False
+        masked[name] = out
+    return masked
+
+
+def _merge_defaults(name: str, value: dict | None) -> dict:
+    base = dict(NOTIFICATION_DEFAULTS.get(name, {}))
+    if isinstance(value, dict):
+        base.update(value)
+    return base
+
+
+
+# ============================================================
+# Routes - Notification / Agent Integrations
+# ============================================================
+
+
+@router.get("/notifications/settings")
+async def get_notification_settings(db: AsyncSession = Depends(get_db_session)):
+    """Get Discord/Telegram/Hermes/Claude integration settings (secrets masked)."""
+    result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(list(NOTIFICATION_SETTING_KEYS.values()))))
+    rows = {row.key: row for row in result.scalars().all()}
+    data = {}
+    for name, key in NOTIFICATION_SETTING_KEYS.items():
+        row = rows.get(key)
+        value = row.value if row and isinstance(row.value, dict) else {}
+        data[name] = _merge_defaults(name, value)
+    return {"settings": _mask_settings_payload(data)}
+
+
+@router.put("/notifications/settings")
+async def update_notification_settings(payload: NotificationSettingsPayload, db: AsyncSession = Depends(get_db_session)):
+    """Create/update Discord/Telegram/Hermes/Claude integration settings."""
+    incoming = payload.model_dump()
+    result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(list(NOTIFICATION_SETTING_KEYS.values()))))
+    rows = {row.key: row for row in result.scalars().all()}
+
+    saved = {}
+    for name, key in NOTIFICATION_SETTING_KEYS.items():
+        current = rows.get(key)
+        current_value = current.value if current and isinstance(current.value, dict) else {}
+        merged = _merge_defaults(name, current_value)
+        changes = incoming.get(name) or {}
+        for field, value in changes.items():
+            if field in SECRET_FIELDS:
+                if value is None:
+                    continue
+                if isinstance(value, str):
+                    if value == "" or "..." in value:
+                        continue
+                merged[field] = value
+            else:
+                merged[field] = value
+
+        if current:
+            current.value = merged
+            current.category = "integrations"
+            current.is_secret = True
+            current.description = current.description or f"Configuração da integração {name}"
+        else:
+            db.add(SystemSetting(
+                key=key,
+                value=merged,
+                description=f"Configuração da integração {name}",
+                is_secret=True,
+                category="integrations",
+            ))
+        saved[name] = merged
+
+    await db.commit()
+    return {"settings": _mask_settings_payload(saved), "saved": True}
 
 
 # ============================================================

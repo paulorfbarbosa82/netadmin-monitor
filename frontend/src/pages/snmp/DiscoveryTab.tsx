@@ -185,6 +185,7 @@ function ResultRow({ d, checked, onToggle, profile }: { d: DiscoveredDevice; che
 function ImportDialog({ ids, onClose, onDone }: { ids: string[]; onClose: () => void; onDone: () => void }) {
   const { data: sites = [] } = useSites()
   const [siteId, setSiteId] = useState("")
+  const [accessProfile, setAccessProfile] = useState("auto")
   const imp = useImportDiscovered({
     onSuccess: r => { toast.success(`${r.imported} importado(s)${r.skipped ? `, ${r.skipped} já existiam` : ""}`); onDone() },
     onError: e => toast.error(e.message),
@@ -196,19 +197,36 @@ function ImportDialog({ ids, onClose, onDone }: { ids: string[]; onClose: () => 
           <DialogTitle>Importar {ids.length} equipamento(s)</DialogTitle>
           <DialogDescription>Serão criados no inventário com a função sugerida e o modelo "Genérico (SNMP)" do fabricante.</DialogDescription>
         </DialogHeader>
-        <div className="space-y-2">
-          <Label>Site</Label>
-          <div className="flex gap-2">
-            <Select value={siteId} onValueChange={setSiteId}>
-              <SelectTrigger><SelectValue placeholder={sites.length ? "Selecione o site" : "Nenhum site — clique em ⚙"} /></SelectTrigger>
-              <SelectContent>{sites.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label>Site</Label>
+            <div className="flex gap-2">
+              <Select value={siteId} onValueChange={setSiteId}>
+                <SelectTrigger><SelectValue placeholder={sites.length ? "Selecione o site" : "Nenhum site — clique em ⚙"} /></SelectTrigger>
+                <SelectContent>{sites.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
+              </Select>
+              <SitesManager onCreated={setSiteId} />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>Tipo de acesso</Label>
+            <Select value={accessProfile} onValueChange={setAccessProfile}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">Automático (pela descrição SNMP)</SelectItem>
+                <SelectItem value="switch">Switch L2/L3 (SSH ou navegador)</SelectItem>
+                <SelectItem value="mikrotik">MikroTik (WinBox ou WebFig)</SelectItem>
+                <SelectItem value="windows">Servidor Windows (RDP)</SelectItem>
+                <SelectItem value="linux">Servidor Linux (SSH)</SelectItem>
+                <SelectItem value="other">Genérico (SSH, RDP e navegador)</SelectItem>
+              </SelectContent>
             </Select>
-            <SitesManager onCreated={setSiteId} />
+            <p className="text-xs text-muted-foreground">Pode ser ajustado depois em Dispositivos &gt; Editar.</p>
           </div>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Cancelar</Button>
-          <Button disabled={!siteId || imp.isPending} onClick={() => imp.mutate({ ids, site_id: siteId })}>{imp.isPending ? "Importando..." : "Importar"}</Button>
+          <Button disabled={!siteId || imp.isPending} onClick={() => imp.mutate({ ids, site_id: siteId, access_profile: accessProfile })}>{imp.isPending ? "Importando..." : "Importar"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

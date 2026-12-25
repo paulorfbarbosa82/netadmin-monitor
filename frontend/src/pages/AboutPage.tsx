@@ -7,6 +7,7 @@ import {
   Database,
   GitBranch,
   Info,
+  LifeBuoy,
   Network,
   Radar,
   Server,
@@ -17,6 +18,7 @@ import { useHealth } from "@/hooks/useQueries"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
+import { SupportLinks } from "@/components/support/SupportLinks"
 
 const FEATURES = [
   {
@@ -182,6 +184,22 @@ export function AboutPage() {
             O versionamento segue o formato SemVer (MAJOR.MINOR.PATCH). A versão exibida é reportada pela API em
             execução. Consulte o histórico de commits/releases do repositório para o detalhamento das mudanças.
           </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <LifeBuoy className="h-5 w-5" />
+            Suporte e contato
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            Caso encontre um erro ou precise de ajuda, fale com o administrador. Acesse também a página{" "}
+            <a href="/help" className="font-medium text-foreground underline">Ajuda</a> para preencher o relato antes de enviar.
+          </p>
+          <SupportLinks variant="outline" size="sm" />
         </CardContent>
       </Card>
     </div>

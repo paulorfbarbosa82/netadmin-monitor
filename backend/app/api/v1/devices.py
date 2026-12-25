@@ -7,10 +7,13 @@ from uuid import UUID
 
 from pydantic import field_validator
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import Literal
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db_session
+from app.core.device_access import AccessProfile, build_access_info
 from app.models.inventory import Device, Site, DeviceType, DeviceRole, DeviceStatus
 from app.models.integrations import Source, SyncStatus
 from app.integrations.zabbix_client import ZabbixClient
@@ -49,7 +52,32 @@ class DeviceTypeResponse(BaseModel):
     capabilities: dict
 
 
-class DeviceCreate(BaseModel):
+def _check_web_url(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = value.strip() or None
+    if value and not value.startswith(("http://", "https://")):
+        raise ValueError("A URL de gerenciamento deve começar com http:// ou https://")
+    return value
+
+
+class DeviceAccessFields(BaseModel):
+    access_profile: AccessProfile = AccessProfile.AUTO
+    access_username: Optional[str] = None
+    ssh_port: int = Field(22, ge=1, le=65535)
+    web_scheme: Literal["http", "https"] = "https"
+    web_port: Optional[int] = Field(None, ge=1, le=65535)
+    web_url: Optional[str] = None
+    winbox_port: int = Field(8291, ge=1, le=65535)
+    rdp_port: int = Field(3389, ge=1, le=65535)
+
+    @field_validator("web_url")
+    @classmethod
+    def _web_url(cls, v):
+        return _check_web_url(v)
+
+
+class DeviceCreate(DeviceAccessFields):
     name: str
     site_id: UUID
     device_type_id: UUID
@@ -92,6 +120,19 @@ class DeviceUpdate(BaseModel):
     custom_fields: Optional[dict] = None
     tags: Optional[List[str]] = None
     description: Optional[str] = None
+    access_profile: Optional[AccessProfile] = None
+    access_username: Optional[str] = None
+    ssh_port: Optional[int] = Field(None, ge=1, le=65535)
+    web_scheme: Optional[Literal["http", "https"]] = None
+    web_port: Optional[int] = Field(None, ge=1, le=65535)
+    web_url: Optional[str] = None
+    winbox_port: Optional[int] = Field(None, ge=1, le=65535)
+    rdp_port: Optional[int] = Field(None, ge=1, le=65535)
+
+    @field_validator("web_url")
+    @classmethod
+    def _web_url(cls, v):
+        return _check_web_url(v)
 
 
 class DeviceResponse(BaseModel):
@@ -107,6 +148,14 @@ class DeviceResponse(BaseModel):
     management_ip: Optional[str]
     management_port: int
     management_protocol: str
+    access_profile: str = "auto"
+    access_username: Optional[str] = None
+    ssh_port: int = 22
+    web_scheme: str = "https"
+    web_port: Optional[int] = None
+    web_url: Optional[str] = None
+    winbox_port: int = 8291
+    rdp_port: int = 3389
     platform: Optional[str]
     version: Optional[str]
     serial_number: Optional[str]
@@ -368,6 +417,21 @@ async def sync_device(
     await db.commit()
     
     return {"device_id": str(device_id), "results": results}
+
+
+@router.get("/{device_id}/access")
+async def get_device_access(
+    device_id: UUID,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Return detected/configured management access options for a device."""
+    result = await db.execute(
+        select(Device).options(selectinload(Device.device_type)).where(Device.id == device_id)
+    )
+    device = result.scalar_one_or_none()
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    return build_access_info(device)
 
 
 @router.get("/{device_id}/interfaces")

@@ -9,6 +9,7 @@ import { SourcesTab } from "./integrations/SourcesTab"
 import { BeeswebTab } from "./integrations/BeeswebTab"
 import { MikrotikTab } from "./integrations/MikrotikTab"
 import { OltTab } from "./integrations/OltTab"
+import { NotificationIntegrationsTab } from "./integrations/NotificationIntegrationsTab"
 
 export function IntegrationsPage() {
   return (
@@ -21,6 +22,7 @@ export function IntegrationsPage() {
       <Tabs defaultValue="sources" className="space-y-4">
         <TabsList>
           <TabsTrigger value="sources">Fontes</TabsTrigger>
+          <TabsTrigger value="notifications">Notificações & Agentes</TabsTrigger>
           <TabsTrigger value="beesweb">Beesweb</TabsTrigger>
           <TabsTrigger value="mikrotik">MikroTik</TabsTrigger>
           <TabsTrigger value="olt">OLT / ONU</TabsTrigger>
@@ -28,6 +30,10 @@ export function IntegrationsPage() {
 
         <TabsContent value="sources">
           <SourcesTab />
+        </TabsContent>
+
+        <TabsContent value="notifications">
+          <NotificationIntegrationsTab />
         </TabsContent>
 
         <TabsContent value="beesweb">
