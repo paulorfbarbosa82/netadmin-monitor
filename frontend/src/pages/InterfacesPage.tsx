@@ -2,8 +2,8 @@
 
 import * as React from "react"
 import { useState } from "react"
-import { Search, Filter, RefreshCw, Wifi, Settings, Eye, Edit, Trash2, ChevronDown, Download, Plus } from "lucide-react"
-import { useDevices, useInterfaces, useCreateInterface, useUpdateInterface, useDeleteInterface, useSyncInterface, useBulkSyncInterfaces } from "@/hooks/useQueries"
+import { Search, Filter, RefreshCw, Wifi, Settings, Eye, Edit, Trash2, ChevronDown, Download, Plus, Activity } from "lucide-react"
+import { useDevices, useInterfaces, useCreateInterface, useUpdateInterface, useDeleteInterface, useSyncInterface, useBulkSyncInterfaces, useToggleInterfaceMonitor } from "@/hooks/useQueries"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -115,6 +115,23 @@ export function InterfacesPage() {
     onSuccess: (res: any) => {
       if (res?.status === "error") toast.error(res.error || "Falha ao sincronizar interfaces")
       else { toast.success(`Interfaces sincronizadas (${res?.count ?? 0})`); refetch() }
+    },
+    onError: (e) => toast.error(e.message),
+  })
+
+  const monitorMutation = useToggleInterfaceMonitor({
+    onSuccess: (res) => {
+      if (res.status === "error") {
+        toast.error(res.error || "Falha ao coletar métricas da interface")
+      } else if (!res.monitored) {
+        toast.success("Monitoramento desativado")
+      } else {
+        const bits = res.metrics?.interface_traffic_in
+        toast.success(bits !== undefined
+          ? `Interface monitorada · entrada ${bits} Mbps`
+          : "Interface monitorada")
+      }
+      refetch()
     },
     onError: (e) => toast.error(e.message),
   })
@@ -242,7 +259,14 @@ export function InterfacesPage() {
                 <TableBody>
                   {interfacesData?.map((iface) => (
                     <TableRow key={iface.id}>
-                      <TableCell className="font-medium font-mono text-sm">{iface.name}</TableCell>
+                      <TableCell className="font-medium font-mono text-sm">
+                        {iface.name}
+                        {iface.monitored && (
+                          <Badge variant="success" className="ml-2 font-sans text-[10px]">
+                            <Activity className="h-3 w-3 mr-1" /> Monitorada
+                          </Badge>
+                        )}
+                      </TableCell>
                       <TableCell>{deviceNames.get(iface.device_id) || iface.device_id}</TableCell>
                       <TableCell><Badge variant="secondary">{TYPE_LABELS[iface.type] || iface.type}</Badge></TableCell>
                       <TableCell><Badge variant={iface.enabled ? "success" : "secondary"}>{iface.enabled ? "Up" : "Down"}</Badge></TableCell>
@@ -260,6 +284,21 @@ export function InterfacesPage() {
                             <DropdownMenuSeparator />
                             <DropdownMenuItem onClick={() => handleEdit(iface)}><Eye className="h-4 w-4 mr-2" /> Editar</DropdownMenuItem>
                             <DropdownMenuItem onClick={() => syncMutation.mutate(iface.id)} disabled={syncMutation.isPending}><RefreshCw className="h-4 w-4 mr-2" /> Sincronizar</DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => monitorMutation.mutate({ id: iface.id })}
+                              disabled={monitorMutation.isPending}
+                            >
+                              <Activity className="h-4 w-4 mr-2" />
+                              {iface.monitored ? "Parar monitoramento" : "Monitorar"}
+                            </DropdownMenuItem>
+                            {iface.monitored && (
+                              <DropdownMenuItem
+                                onClick={() => monitorMutation.mutate({ id: iface.id, monitored: true })}
+                                disabled={monitorMutation.isPending}
+                              >
+                                <RefreshCw className="h-4 w-4 mr-2" /> Coletar agora
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                             <DropdownMenuItem onClick={() => handleDelete(iface.id)} className="text-destructive focus:text-destructive"><Trash2 className="h-4 w-4 mr-2" /> Excluir</DropdownMenuItem>
                           </DropdownMenuContent>

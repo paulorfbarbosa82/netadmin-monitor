@@ -132,6 +132,9 @@ CREATE TABLE inventory.interfaces (
     -- Sync
     netbox_id INT,
     last_sync TIMESTAMPTZ,
+    -- Monitoring
+    monitored BOOLEAN NOT NULL DEFAULT false,
+    snmp_if_index INT,
     -- Custom
     custom_fields JSONB DEFAULT '{}',
     tags TEXT[] DEFAULT '{}',

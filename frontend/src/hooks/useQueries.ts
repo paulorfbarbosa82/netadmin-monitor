@@ -35,6 +35,7 @@ import type {
   LatestMetric,
   MetricDefinitionItem,
   MetricImportResult,
+  InterfaceMonitorResult,
 } from '@/types/api'
 
 // ============================================================
@@ -323,6 +324,20 @@ export function useBulkSyncInterfaces(
 ) {
   return useMutation({
     mutationFn: endpoints.interfaces.bulkSync,
+    ...options,
+  })
+}
+
+export function useToggleInterfaceMonitor(
+  options?: UseMutationOptions<InterfaceMonitorResult, Error, { id: string; monitored?: boolean; community?: string }>
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, monitored, community }) => endpoints.interfaces.monitor(id, monitored, community),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.interfaces.all })
+      queryClient.invalidateQueries({ queryKey: ['monitoring', 'metrics'] })
+    },
     ...options,
   })
 }

@@ -1,6 +1,7 @@
 """
 NetAdmin Monitor - Main FastAPI Application
 """
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
@@ -15,6 +16,7 @@ from app.core.database import db
 from app.core.logging import setup_logging, get_logger
 from app.core.migrate import apply_migrations
 from app.core.bootstrap import ensure_admin, ensure_snmp_defaults
+from app.core.interface_monitor import monitor_loop
 
 logger = get_logger(__name__)
 
@@ -51,11 +53,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("database_health_check_passed")
     else:
         logger.error("database_health_check_failed")
-        
+
+    # Periodic SNMP collection for interfaces marked as monitored
+    monitor_task = asyncio.create_task(monitor_loop())
+
     yield
-    
+
     # Shutdown
     logger.info("application_shutting_down")
+    monitor_task.cancel()
+    try:
+        await monitor_task
+    except asyncio.CancelledError:
+        pass
     await db.close()
 
 

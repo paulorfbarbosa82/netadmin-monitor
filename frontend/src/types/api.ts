@@ -122,6 +122,15 @@ export interface Interface {
   vlan_id: number | null
   netbox_id: number | null
   last_sync: string | null
+  monitored: boolean
+  snmp_if_index: number | null
+}
+
+export interface InterfaceMonitorResult {
+  status: 'ok' | 'error'
+  monitored: boolean
+  metrics?: Record<string, number>
+  error?: string
 }
 
 export type InterfaceType =

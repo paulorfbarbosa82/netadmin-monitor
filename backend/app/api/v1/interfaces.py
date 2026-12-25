@@ -11,11 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, cast, or_, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.crypto import decrypt_secret
 from app.core.database import get_db_session
+from app.core.interface_monitor import collect_interface_metrics, collect_all_monitored, snmp_target_for
 from app.models.inventory import Interface, Device, InterfaceType
 from app.models.monitoring import Metric
-from app.models.snmp import SnmpProfile
 from app.integrations.mikrotik_client import MikroTikClient
 from app.integrations.snmp_client import SnmpTarget, snmp_interfaces_for_host
 
@@ -58,6 +57,8 @@ class InterfaceResponse(BaseModel):
     poe_power: Optional[float]
     netbox_id: Optional[int]
     last_sync: Optional[datetime]
+    monitored: bool
+    snmp_if_index: Optional[int]
 
 
 class InterfaceCreate(BaseModel):
@@ -93,6 +94,11 @@ class InterfaceUpdate(BaseModel):
     poe_power: Optional[float] = None
 
 
+class MonitorIn(BaseModel):
+    monitored: Optional[bool] = None
+    community: Optional[str] = None
+
+
 class InterfaceMetricsResponse(BaseModel):
     interface_id: UUID
     interface_name: str
@@ -105,19 +111,14 @@ class InterfaceMetricsResponse(BaseModel):
 
 async def _snmp_target(db: AsyncSession, community: Optional[str] = None) -> SnmpTarget:
     """Use the first configured SNMP profile (or the public default)."""
+    return await snmp_target_for(db, community=community)
+
+
+def _to_int_or_none(value) -> Optional[int]:
     try:
-        row = (await db.execute(select(SnmpProfile).order_by(SnmpProfile.name).limit(1))).scalar_one_or_none()
-        if row:
-            return SnmpTarget(
-                version=row.version,
-                community=community or decrypt_secret(row.community_enc) or "public",
-                port=row.port,
-                timeout=1.5,
-                retries=0,
-            )
-    except Exception:  # noqa: BLE001
-        pass
-    return SnmpTarget(community=community or "public", timeout=1.5, retries=0)
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 async def _upsert_interfaces(db: AsyncSession, device_id: UUID, rows: List[dict]) -> int:
@@ -129,10 +130,13 @@ async def _upsert_interfaces(db: AsyncSession, device_id: UUID, rows: List[dict]
         existing = (
             await db.execute(select(Interface).where(Interface.device_id == device_id, Interface.name == name))
         ).scalar_one_or_none()
+        if_index = _to_int_or_none(row.get("if_index"))
         if existing:
             for field in ("type", "enabled", "mtu", "mac_address", "speed", "description"):
                 if row.get(field) is not None and hasattr(existing, field):
                     setattr(existing, field, row[field])
+            if if_index is not None:
+                existing.snmp_if_index = if_index
             existing.last_sync = func.now()
         else:
             db.add(Interface(
@@ -144,6 +148,7 @@ async def _upsert_interfaces(db: AsyncSession, device_id: UUID, rows: List[dict]
                 mac_address=row.get("mac_address"),
                 speed=row.get("speed"),
                 description=row.get("description"),
+                snmp_if_index=if_index,
                 last_sync=func.now(),
             ))
     await db.commit()
@@ -290,17 +295,18 @@ async def delete_interface(
 @router.get("/{interface_id}/metrics", response_model=InterfaceMetricsResponse)
 async def get_interface_metrics(
     interface_id: UUID,
-    metric_names: List[str] = Query(["ifInOctets", "ifOutOctets", "ifInErrors", "ifOutErrors"]),
+    metric_names: List[str] = Query(["interface_traffic_in", "interface_traffic_out", "interface_errors_in", "interface_errors_out", "interface_oper_status"]),
     time_from: Optional[str] = None,
     time_to: Optional[str] = None,
     limit: int = Query(500, le=2000),
     db: AsyncSession = Depends(get_db_session),
 ):
     """Get metrics for an interface."""
-    from datetime import datetime, timedelta
-    
-    tf = datetime.fromisoformat(time_from) if time_from else datetime.utcnow() - timedelta(hours=1)
-    tt = datetime.fromisoformat(time_to) if time_to else datetime.utcnow()
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    tf = datetime.fromisoformat(time_from.replace("Z", "+00:00")) if time_from else now - timedelta(hours=1)
+    tt = datetime.fromisoformat(time_to.replace("Z", "+00:00")) if time_to else now
     
     stmt = select(Metric).where(
         Metric.interface_id == interface_id,
@@ -326,9 +332,10 @@ async def get_interface_metrics(
             "value": m.value,
         })
         
+    iface = (await db.execute(select(Interface).where(Interface.id == interface_id))).scalar_one_or_none()
     return InterfaceMetricsResponse(
         interface_id=interface_id,
-        interface_name="",  # Would need to fetch interface name
+        interface_name=iface.name if iface else "",
         metrics=list(grouped.values()),
     )
 
@@ -361,6 +368,47 @@ async def sync_interface(
         await db.commit()
         return {"status": "synced", "data": row}
     return {"status": "error", "error": "Interface não encontrada via SNMP"}
+
+
+@router.post("/monitor/collect")
+async def collect_monitored_interfaces(db: AsyncSession = Depends(get_db_session)):
+    """Trigger an immediate SNMP collection for all monitored interfaces."""
+    collected = await collect_all_monitored()
+    return {"status": "ok", "collected": collected}
+
+
+@router.post("/{interface_id}/monitor")
+async def toggle_interface_monitoring(
+    interface_id: UUID,
+    body: Optional[MonitorIn] = None,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Enable/disable monitoring of an interface and take an initial SNMP sample."""
+    result = await db.execute(select(Interface).where(Interface.id == interface_id))
+    interface = result.scalar_one_or_none()
+    if not interface:
+        raise HTTPException(404, "Interface não encontrada")
+
+    desired = body.monitored if body and body.monitored is not None else not interface.monitored
+    interface.monitored = desired
+    if not desired:
+        await db.commit()
+        return {"status": "ok", "monitored": False}
+
+    device = (await db.execute(select(Device).where(Device.id == interface.device_id))).scalar_one_or_none()
+    if not device or not device.management_ip:
+        await db.commit()
+        return {"status": "error", "monitored": True, "error": "Equipamento sem IP de gerência"}
+
+    target = await snmp_target_for(db, community=body.community if body else None)
+    sample = await collect_interface_metrics(db, interface, device, target)
+    await db.commit()
+    return {
+        "status": sample["status"],
+        "monitored": True,
+        "metrics": sample.get("metrics"),
+        "error": sample.get("error"),
+    }
 
 
 @router.post("/bulk-sync")

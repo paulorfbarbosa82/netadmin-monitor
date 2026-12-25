@@ -214,6 +214,8 @@ class Interface(Base):
     module_bay_id: Mapped[Optional[UUID]] = mapped_column(PG_UUID(as_uuid=True))
     netbox_id: Mapped[Optional[int]] = mapped_column(Integer)
     last_sync: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    monitored: Mapped[bool] = mapped_column(Boolean, default=False)
+    snmp_if_index: Mapped[Optional[int]] = mapped_column(Integer)
     custom_fields: Mapped[dict] = mapped_column(JSONB, default=dict)
     tags: Mapped[List[str]] = mapped_column(ARRAY(String), default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

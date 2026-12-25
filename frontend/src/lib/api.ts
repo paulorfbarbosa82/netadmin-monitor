@@ -185,6 +185,9 @@ export const endpoints = {
     update: (id: string, data: InterfaceUpdate) => api.patch<Interface>(`/api/v1/interfaces/${id}`, data),
     delete: (id: string) => api.delete(`/api/v1/interfaces/${id}`),
     sync: (id: string) => api.post(`/api/v1/interfaces/${id}/sync`),
+    monitor: (id: string, monitored?: boolean, community?: string) =>
+      api.post<InterfaceMonitorResult>(`/api/v1/interfaces/${id}/monitor`, { monitored, community }),
+    collectMonitored: () => api.post<{ status: string; collected: number }>(`/api/v1/interfaces/monitor/collect`),
     bulkSync: (deviceId: string) => api.post(`/api/v1/interfaces/bulk-sync`, { device_id: deviceId }),
     metrics: (id: string, params?: Record<string, unknown>) => api.get<{ metrics: unknown[] }>(`/api/v1/interfaces/${id}/metrics`, params),
   },
@@ -329,4 +332,5 @@ import type {
   LatestMetric,
   MetricDefinitionItem,
   MetricImportResult,
+  InterfaceMonitorResult,
 } from '@/types/api'

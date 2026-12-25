@@ -302,6 +302,62 @@ async def snmp_interfaces_for_host(ip: str, t: SnmpTarget) -> List[Dict]:
             pass
 
 
+_IF_COUNTERS = {
+    "in_octets": "1.3.6.1.2.1.2.2.1.10",    # ifInOctets
+    "out_octets": "1.3.6.1.2.1.2.2.1.16",   # ifOutOctets
+    "in_errors": "1.3.6.1.2.1.2.2.1.14",    # ifInErrors
+    "out_errors": "1.3.6.1.2.1.2.2.1.20",   # ifOutErrors
+    "oper_status": "1.3.6.1.2.1.2.2.1.8",   # ifOperStatus
+}
+
+
+async def snmp_get_interface_counters(
+    engine: SnmpEngine, ip: str, t: SnmpTarget, if_index: int
+) -> Optional[Dict[str, float]]:
+    """Read IF-MIB counters for one ifIndex; return None on SNMP error."""
+    try:
+        transport = await UdpTransportTarget.create((ip, t.port), timeout=t.timeout, retries=t.retries)
+        binds = [
+            ObjectType(ObjectIdentity(f"{base}.{if_index}"))
+            for base in _IF_COUNTERS.values()
+        ]
+        err_ind, err_stat, _idx, result = await get_cmd(
+            engine,
+            CommunityData(t.community, mpModel=0 if t.version == "v1" else 1),
+            transport,
+            ContextData(),
+            *binds,
+        )
+        if err_ind or err_stat or len(result) < len(_IF_COUNTERS):
+            return None
+        out: Dict[str, float] = {}
+        for key, (_name, value) in zip(_IF_COUNTERS, result):
+            text = _text(value)
+            if text is None:
+                continue
+            num = _to_int(text)
+            if num is not None:
+                out[key] = float(num)
+        return out or None
+    except Exception as exc:  # noqa: BLE001 (DNS/socket errors)
+        logger.debug("snmp_interface_counters_error ip=%s if=%s err=%s", ip, if_index, exc)
+        return None
+
+
+async def snmp_interface_counters_for_host(
+    ip: str, t: SnmpTarget, if_index: int
+) -> Optional[Dict[str, float]]:
+    """Convenience helper with its own SnmpEngine lifecycle."""
+    engine = SnmpEngine()
+    try:
+        return await snmp_get_interface_counters(engine, ip, t, if_index)
+    finally:
+        try:
+            engine.close_dispatcher()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def discover(
     hosts: Iterable[str],
     profiles: List[tuple],            # [(profile_id, SnmpTarget)] tried in order per host
