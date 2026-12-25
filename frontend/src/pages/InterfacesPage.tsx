@@ -3,7 +3,7 @@
 import * as React from "react"
 import { useState } from "react"
 import { Search, Filter, RefreshCw, Wifi, Settings, Eye, Edit, Trash2, ChevronDown, Download, Plus } from "lucide-react"
-import { useInterfaces, useCreateInterface, useUpdateInterface, useDeleteInterface, useSyncInterface, useBulkSyncInterfaces } from "@/hooks/useQueries"
+import { useDevices, useInterfaces, useCreateInterface, useUpdateInterface, useDeleteInterface, useSyncInterface, useBulkSyncInterfaces } from "@/hooks/useQueries"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -18,6 +18,7 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { cn } from "@/lib/utils"
 import { toast } from "react-hot-toast"
+import type { Device } from "@/types/api"
 
 const interfaceSchema = z.object({
   device_id: z.string().uuid("Dispositivo inválido"),
@@ -31,12 +32,6 @@ const interfaceSchema = z.object({
 })
 
 type InterfaceFormData = z.infer<typeof interfaceSchema>
-
-const MOCK_DEVICES = [
-  { id: "1", name: "router-pop-sp-01" },
-  { id: "2", name: "switch-core-sp-01" },
-  { id: "3", name: "olt-huawei-01" },
-]
 
 const TYPE_LABELS: Record<string, string> = {
   ethernet: "Ethernet",
@@ -69,10 +64,16 @@ export function InterfacesPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
   const [editingInterface, setEditingInterface] = useState<any>(null)
 
+  const { data: devicesData } = useDevices({ page_size: 200 })
+  const devices = devicesData?.items || []
+  const deviceNames = new Map(devices.map(d => [d.id, d.name]))
+  const bulkSyncDeviceId = deviceFilter || devices.find(d => d.platform === "routeros")?.id
+
   const { data: interfacesData, isLoading, refetch } = useInterfaces({
     search: search || undefined,
     type: typeFilter || undefined,
     enabled: enabledFilter ? enabledFilter === "true" : undefined,
+    device_id: deviceFilter || undefined,
     limit: 100,
   })
 
@@ -130,7 +131,7 @@ export function InterfacesPage() {
               </Button>
             </DialogTrigger>
             <DialogContent className="max-w-lg">
-              <InterfaceForm onSubmit={handleCreateSubmit} title="Nova Interface" />
+              <InterfaceForm onSubmit={handleCreateSubmit} title="Nova Interface" devices={devices} onCancel={() => setIsCreateDialogOpen(false)} />
             </DialogContent>
           </Dialog>
         </div>
@@ -169,7 +170,7 @@ export function InterfacesPage() {
               <SelectTrigger className="w-[200px]"><SelectValue placeholder="Dispositivo" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="">Todos</SelectItem>
-                {MOCK_DEVICES.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
+                {devices.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -181,7 +182,7 @@ export function InterfacesPage() {
           <div className="flex items-center justify-between">
             <CardTitle>Interfaces ({interfacesData?.length || 0})</CardTitle>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => bulkSyncMutation.mutate("1")} disabled={bulkSyncMutation.isPending}>
+              <Button variant="outline" size="sm" onClick={() => bulkSyncDeviceId && bulkSyncMutation.mutate(bulkSyncDeviceId)} disabled={bulkSyncMutation.isPending || !bulkSyncDeviceId}>
                 <RefreshCw className={cn("h-4 w-4 mr-2", bulkSyncMutation.isPending && "animate-spin")} />
                 Sync em Lote
               </Button>
@@ -218,7 +219,7 @@ export function InterfacesPage() {
                   {interfacesData?.map((iface) => (
                     <TableRow key={iface.id}>
                       <TableCell className="font-medium font-mono text-sm">{iface.name}</TableCell>
-                      <TableCell>{iface.device_id}</TableCell>
+                      <TableCell>{deviceNames.get(iface.device_id) || iface.device_id}</TableCell>
                       <TableCell><Badge variant="secondary">{TYPE_LABELS[iface.type] || iface.type}</Badge></TableCell>
                       <TableCell><Badge variant={iface.enabled ? "success" : "secondary"}>{iface.enabled ? "Up" : "Down"}</Badge></TableCell>
                       <TableCell className="font-mono text-sm">{iface.mac_address || "—"}</TableCell>
@@ -251,14 +252,14 @@ export function InterfacesPage() {
 
       <Dialog open={!!editingInterface} onOpenChange={open => !open && setEditingInterface(null)}>
         <DialogContent className="max-w-lg">
-          <InterfaceForm onSubmit={handleUpdateSubmit} title="Editar Interface" defaultValues={editingInterface} />
+          <InterfaceForm onSubmit={handleUpdateSubmit} title="Editar Interface" defaultValues={editingInterface} devices={devices} onCancel={() => setEditingInterface(null)} />
         </DialogContent>
       </Dialog>
     </div>
   )
 }
 
-function InterfaceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: InterfaceFormData) => void; title: string; defaultValues?: InterfaceFormData }) {
+function InterfaceForm({ onSubmit, title, defaultValues, devices, onCancel }: { onSubmit: (data: InterfaceFormData) => void; title: string; defaultValues?: InterfaceFormData; devices: Device[]; onCancel: () => void }) {
   const form = useForm<InterfaceFormData>({
     resolver: zodResolver(interfaceSchema),
     defaultValues: defaultValues || { name: "", device_id: "", type: "ethernet", enabled: true, mtu: 1500 },
@@ -271,8 +272,8 @@ function InterfaceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: In
         <div className="grid gap-4 sm:grid-cols-2">
           <FormField control={form.control} name="device_id" render={({ field }) => (
             <FormItem><FormLabel>Dispositivo</FormLabel>
-            <Select onValueChange={field.onChange} defaultValue={field.value}><FormControl><SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger></FormControl>
-            <SelectContent>{MOCK_DEVICES.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}</SelectContent>
+            <Select onValueChange={field.onChange} value={field.value}><FormControl><SelectTrigger><SelectValue placeholder="Selecione" /></SelectTrigger></FormControl>
+            <SelectContent>{devices.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}</SelectContent>
             </Select>
             <FormMessage /></FormItem>
           )} />
@@ -316,7 +317,10 @@ function InterfaceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: In
             <FormItem><FormLabel>VRF</FormLabel><FormControl><Input placeholder="Opcional" {...field} /></FormControl><FormMessage /></FormItem>
           )} />
         </div>
-        <DialogFooter><Button type="submit" disabled={form.formState.isSubmitting}>{form.formState.isSubmitting ? "Salvando..." : defaultValues ? "Atualizar" : "Criar"}</Button></DialogFooter>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onCancel}>Cancelar</Button>
+          <Button type="submit" disabled={form.formState.isSubmitting}>{form.formState.isSubmitting ? "Salvando..." : defaultValues ? "Atualizar" : "Criar"}</Button>
+        </DialogFooter>
       </form>
     </Form>
   )
