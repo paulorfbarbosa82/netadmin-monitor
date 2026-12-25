@@ -6,7 +6,7 @@ from uuid import UUID
 from datetime import datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, text, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -251,6 +251,20 @@ async def get_latest_metrics(
         }
         for m in metrics
     ]
+
+
+@router.get("/metric-names", response_model=List[str])
+async def list_metric_names(
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Unique metric names from imported definitions, readings and existing alert rules."""
+    stmt = union(
+        select(MetricDefinition.name),
+        select(AlertRule.metric_name),
+        select(Metric.metric_name),
+    )
+    result = await db.execute(stmt.order_by(text("1")))
+    return [row[0] for row in result.all() if row[0]]
 
 
 @router.get("/definitions", response_model=List[dict])

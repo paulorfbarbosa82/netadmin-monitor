@@ -196,6 +196,7 @@ export const endpoints = {
         api.get<LatestMetric[]>('/api/v1/monitoring/metrics/latest', { device_ids: deviceIds, metric_names: metricNames }),
     },
     definitions: (params?: Record<string, unknown>) => api.get<MetricDefinitionItem[]>('/api/v1/monitoring/definitions', params),
+    metricNames: () => api.get<string[]>('/api/v1/monitoring/metric-names'),
     importDefinitions: (file: File) => {
       const fd = new FormData(); fd.append('file', file)
       return api.upload<MetricImportResult>('/api/v1/monitoring/definitions/import', fd)

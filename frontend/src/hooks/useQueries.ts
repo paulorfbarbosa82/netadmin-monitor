@@ -61,6 +61,7 @@ export const queryKeys = {
       latest: (deviceIds: string[], metricNames: string[]) => ['monitoring', 'metrics', 'latest', deviceIds, metricNames] as const,
     },
     definitions: (params?: Record<string, unknown>) => ['monitoring', 'definitions', params] as const,
+    metricNames: ['monitoring', 'metricNames'] as const,
     alertRules: {
       all: ['monitoring', 'alertRules'] as const,
       list: (params?: Record<string, unknown>) => ['monitoring', 'alertRules', 'list', params] as const,
@@ -367,6 +368,14 @@ export function useMetricDefinitions(
   })
 }
 
+export function useMetricNames(options?: UseQueryOptions<string[]>) {
+  return useQuery({
+    queryKey: queryKeys.monitoring.metricNames,
+    queryFn: endpoints.monitoring.metricNames,
+    ...options,
+  })
+}
+
 export function useImportMetricDefinitions(
   options?: UseMutationOptions<MetricImportResult, Error, File>
 ) {
@@ -375,6 +384,7 @@ export function useImportMetricDefinitions(
     mutationFn: endpoints.monitoring.importDefinitions,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['monitoring', 'definitions'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.metricNames })
     },
     ...options,
   })
@@ -388,6 +398,7 @@ export function useImportMetricValues(
     mutationFn: endpoints.monitoring.importValues,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['monitoring', 'metrics'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.metricNames })
     },
     ...options,
   })
@@ -424,6 +435,7 @@ export function useCreateAlertRule(
     mutationFn: endpoints.monitoring.alertRules.create,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.alertRules.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.metricNames })
     },
     ...options,
   })
@@ -438,6 +450,7 @@ export function useUpdateAlertRule(
     onSuccess: (_, { id }) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.alertRules.detail(id) })
       queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.alertRules.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.metricNames })
     },
     ...options,
   })
@@ -451,6 +464,7 @@ export function useDeleteAlertRule(
     mutationFn: endpoints.monitoring.alertRules.delete,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.alertRules.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.monitoring.metricNames })
     },
     ...options,
   })
