@@ -13,8 +13,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { formatDistanceToNow } from "date-fns"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from "recharts"
-import { useDevices, useMetricDefinitions, useLatestMetrics } from "@/hooks/useQueries"
+import { useDevices, useMetricDefinitions, useLatestMetrics, useMetricsQuery } from "@/hooks/useQueries"
 import { MetricImportDialog } from "@/components/monitoring/MetricImportDialog"
+import { isTrafficMetric, metricDisplay } from "@/lib/metricFormat"
+import type { MetricSeries } from "@/types/api"
 
 export function MetricsTab() {
   const [selectedDevices, setSelectedDevices] = useState<string[]>([])
@@ -36,6 +38,19 @@ export function MetricsTab() {
     selectedDevices,
     selectedMetrics
   )
+
+  const timeFrom = React.useMemo(() => {
+    const minutes: Record<string, number> = { "15m": 15, "1h": 60, "6h": 360, "24h": 1440, "7d": 10080 }
+    return new Date(Date.now() - (minutes[timeRange] ?? 60) * 60_000).toISOString()
+  }, [timeRange])
+
+  const chartMetrics = selectedMetrics.slice(0, 6)
+  const { data: metricSeries, refetch: refetchSeries } = useMetricsQuery({
+    device_ids: selectedDevices,
+    metric_names: chartMetrics,
+    time_from: timeFrom,
+    limit: 5000,
+  })
 
   useEffect(() => {
     if (allDevices.length && selectedDevices.length === 0) {
@@ -85,7 +100,7 @@ export function MetricsTab() {
             <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
               <Upload className="h-4 w-4 mr-2" /> Importar
             </Button>
-            <Button variant="outline" size="sm" onClick={() => { refetchDefinitions(); refetchLatest() }}>
+            <Button variant="outline" size="sm" onClick={() => { refetchDefinitions(); refetchLatest(); refetchSeries() }}>
               <RefreshCw className="h-4 w-4 mr-2" /> Atualizar
             </Button>
           </div>
@@ -118,14 +133,17 @@ export function MetricsTab() {
             <div>
               <label className="text-sm font-medium mb-2 block">Últimos Valores</label>
               <div className="max-h-48 overflow-y-auto space-y-2 border rounded p-2">
-                {latestMetrics?.map(m => (
-                  <div key={`${m.device_id}-${m.metric_name}`} className="text-xs">
-                    <span className="font-medium">{m.device_id.slice(0, 8)}</span> - 
-                    <span className="text-muted-foreground">{m.metric_name}</span>: 
-                    <span className="font-mono">{m.value?.toFixed(2)} {m.unit || ""}</span>
-                    <Badge variant="secondary" className="ml-1">{m.quality}</Badge>
-                  </div>
-                ))}
+                {latestMetrics?.map(m => {
+                  const display = metricDisplay(m.metric_name, m.unit)
+                  return (
+                    <div key={`${m.device_id}-${m.metric_name}`} className="text-xs">
+                      <span className="font-medium">{m.device_id.slice(0, 8)}</span> -
+                      <span className="text-muted-foreground">{m.metric_name}</span>:
+                      <span className="font-mono">{display.format(display.scale(m.value ?? 0, m.unit))}</span>
+                      <Badge variant="secondary" className="ml-1">{m.quality}</Badge>
+                    </div>
+                  )
+                })}
               </div>
             </div>
           </div>
@@ -140,26 +158,32 @@ export function MetricsTab() {
           </CardHeader>
           <CardContent>
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {selectedMetrics.slice(0, 6).map((metric, idx) => (
-                <div key={metric} className="h-64">
-                  <h4 className="text-sm font-medium mb-2">{metric}</h4>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={generateMockData(metric)}>
-                      <defs>
-                        <linearGradient id={`color${idx}`} x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
-                          <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                      <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-                      <YAxis tick={{ fontSize: 10 }} />
-                      <Tooltip />
-                      <Area type="monotone" dataKey="value" stroke="hsl(var(--primary))" fillOpacity={1} fill={`url(#color${idx})`} />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              ))}
+              {chartMetrics.map((metric, idx) => {
+                const display = metricDisplay(metric)
+                const data = buildChartData(metric, metricSeries, timeRange)
+                return (
+                  <div key={metric} className="h-64">
+                    <h4 className="text-sm font-medium mb-2">
+                      {metric} <span className="text-muted-foreground font-normal">({display.unit})</span>
+                    </h4>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart data={data}>
+                        <defs>
+                          <linearGradient id={`color${idx}`} x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
+                            <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+                        <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                        <YAxis tick={{ fontSize: 10 }} tickFormatter={display.tick} domain={display.domain} width={48} />
+                        <Tooltip formatter={value => [display.format(Number(value)), metric]} />
+                        <Area type="monotone" dataKey="value" stroke="hsl(var(--primary))" fillOpacity={1} fill={`url(#color${idx})`} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                )
+              })}
             </div>
           </CardContent>
         </Card>
@@ -170,18 +194,45 @@ export function MetricsTab() {
   )
 }
 
+function buildChartData(metric: string, series: MetricSeries[] | undefined, timeRange: string) {
+  const display = metricDisplay(metric)
+  const relevant = series?.filter(s => s.metric_name === metric) ?? []
+  if (!relevant.length) return generateMockData(metric)
+
+  const groups = new Map<string, { sum: number; count: number }>()
+  for (const s of relevant) {
+    for (const point of s.points) {
+      const key = point.time
+      const entry = groups.get(key) ?? { sum: 0, count: 0 }
+      entry.sum += display.scale(point.value, s.unit)
+      entry.count += 1
+      groups.set(key, entry)
+    }
+  }
+
+  return [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([iso, g]) => ({
+      time: timeRange === "7d"
+        ? new Date(iso).toLocaleDateString([], { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+        : new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      value: isTrafficMetric(metric) ? g.sum : g.sum / g.count,
+    }))
+}
+
 function generateMockData(metric: string) {
+  const display = metricDisplay(metric)
   const data = []
   const now = new Date()
   for (let i = 59; i >= 0; i--) {
     const time = new Date(now.getTime() - i * 60000)
-    let value = 0
-    if (metric.includes("cpu")) value = Math.random() * 50 + 20
-    else if (metric.includes("memory")) value = Math.random() * 30 + 40
-    else if (metric.includes("traffic_in")) value = Math.random() * 1000000000
-    else if (metric.includes("traffic_out")) value = Math.random() * 800000000
-    else value = Math.random() * 100
-    data.push({ time: time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), value })
+    let raw = 0
+    if (metric.includes("cpu")) raw = Math.random() * 50 + 20
+    else if (metric.includes("memory")) raw = Math.random() * 30 + 40
+    else if (metric.includes("traffic_in")) raw = Math.random() * 800_000_000 + 100_000_000
+    else if (metric.includes("traffic_out")) raw = Math.random() * 600_000_000 + 50_000_000
+    else raw = Math.random() * 100
+    data.push({ time: time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), value: display.scale(raw) })
   }
   return data
 }

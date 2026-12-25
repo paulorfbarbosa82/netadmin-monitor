@@ -25,7 +25,7 @@ import { Badge, BadgeWithDot } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { cn, formatBytes, formatBitrate, formatDuration } from "@/lib/utils"
+import { cn, formatBytes, formatDuration } from "@/lib/utils"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from "recharts"
 
 const STAT_CARDS = [
@@ -181,7 +181,7 @@ export function Dashboard() {
         {/* Traffic Chart */}
         <Card>
           <CardHeader>
-            <CardTitle>Tráfego de Rede (24h)</CardTitle>
+            <CardTitle>Tráfego de Rede (24h · Mbps)</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="h-64">
@@ -199,9 +199,9 @@ export function Dashboard() {
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
                   <XAxis dataKey="time" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} interval="preserveStartEnd" />
-                  <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} tickFormatter={(v) => formatBitrate(v)} />
+                  <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }} tickFormatter={(v) => `${Math.round(v / 1_000_000)}`} />
                   <Tooltip
-                    formatter={(value: number) => [formatBitrate(value), ""]}
+                    formatter={(value: number) => [`${(value / 1_000_000).toFixed(1)} Mbps`, ""]}
                     labelFormatter={(label: string) => label}
                     contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px" }}
                   />
