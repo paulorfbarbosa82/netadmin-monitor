@@ -164,7 +164,7 @@ export function DevicesPage() {
               </Button>
             </DialogTrigger>
             <DialogContent className="max-w-2xl">
-              <DeviceForm onSubmit={handleCreateSubmit} title="Novo Dispositivo" />
+              <DeviceForm onSubmit={handleCreateSubmit} title="Novo Dispositivo" onCancel={() => setIsCreateDialogOpen(false)} />
             </DialogContent>
           </Dialog>
         </div>
@@ -322,6 +322,7 @@ export function DevicesPage() {
             onSubmit={handleUpdateSubmit}
             title="Editar Dispositivo"
             defaultValues={editingDevice}
+            onCancel={() => setEditingDevice(null)}
           />
         </DialogContent>
       </Dialog>
@@ -331,7 +332,7 @@ export function DevicesPage() {
   )
 }
 
-function DeviceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: DeviceFormData) => void; title: string; defaultValues?: DeviceFormData }) {
+function DeviceForm({ onSubmit, title, defaultValues, onCancel }: { onSubmit: (data: DeviceFormData) => void; title: string; defaultValues?: DeviceFormData; onCancel: () => void }) {
   const { data: sites = [] } = useSites()
   const { data: deviceTypes = [] } = useDeviceTypes()
   const form = useForm<DeviceFormData>({
@@ -671,6 +672,9 @@ function DeviceForm({ onSubmit, title, defaultValues }: { onSubmit: (data: Devic
           />
         </div>
         <DialogFooter>
+          <Button type="button" variant="outline" onClick={onCancel}>
+            Cancelar
+          </Button>
           <Button type="submit" disabled={form.formState.isSubmitting}>
             {form.formState.isSubmitting ? "Salvando..." : defaultValues ? "Atualizar" : "Criar"}
           </Button>
