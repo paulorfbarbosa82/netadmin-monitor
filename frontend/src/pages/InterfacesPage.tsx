@@ -58,23 +58,23 @@ const TYPE_LABELS: Record<string, string> = {
 
 export function InterfacesPage() {
   const [search, setSearch] = useState("")
-  const [typeFilter, setTypeFilter] = useState("")
-  const [enabledFilter, setEnabledFilter] = useState("")
-  const [deviceFilter, setDeviceFilter] = useState("")
+  const [typeFilter, setTypeFilter] = useState("all")
+  const [enabledFilter, setEnabledFilter] = useState("all")
+  const [deviceFilter, setDeviceFilter] = useState("all")
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
   const [editingInterface, setEditingInterface] = useState<any>(null)
 
   const { data: devicesData } = useDevices({ page_size: 200 })
   const devices = devicesData?.items || []
   const deviceNames = new Map(devices.map(d => [d.id, d.name]))
-  const bulkSyncDeviceId = deviceFilter || devices.find(d => d.platform === "routeros")?.id
+  const bulkSyncDeviceId = (deviceFilter !== "all" ? deviceFilter : undefined) || devices.find(d => d.platform === "routeros")?.id
 
   const { data: interfacesData, isLoading, refetch } = useInterfaces({
     search: search || undefined,
-    type: typeFilter || undefined,
-    enabled: enabledFilter ? enabledFilter === "true" : undefined,
-    device_id: deviceFilter || undefined,
-    limit: 100,
+    type: typeFilter === "all" ? undefined : typeFilter,
+    enabled: enabledFilter === "all" ? undefined : enabledFilter === "true",
+    device_id: deviceFilter === "all" ? undefined : deviceFilter,
+    limit: 200,
   })
 
   const createMutation = useCreateInterface({
@@ -147,7 +147,7 @@ export function InterfacesPage() {
             <Select value={typeFilter} onValueChange={setTypeFilter}>
               <SelectTrigger className="w-[160px]"><SelectValue placeholder="Tipo" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="">Todos</SelectItem>
+                <SelectItem value="all">Todos</SelectItem>
                 <SelectItem value="ethernet">Ethernet</SelectItem>
                 <SelectItem value="sfp">SFP</SelectItem>
                 <SelectItem value="sfp+">SFP+</SelectItem>
@@ -161,7 +161,7 @@ export function InterfacesPage() {
             <Select value={enabledFilter} onValueChange={setEnabledFilter}>
               <SelectTrigger className="w-[140px]"><SelectValue placeholder="Status" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="">Todos</SelectItem>
+                <SelectItem value="all">Todos</SelectItem>
                 <SelectItem value="true">Habilitada</SelectItem>
                 <SelectItem value="false">Desabilitada</SelectItem>
               </SelectContent>
@@ -169,7 +169,7 @@ export function InterfacesPage() {
             <Select value={deviceFilter} onValueChange={setDeviceFilter}>
               <SelectTrigger className="w-[200px]"><SelectValue placeholder="Dispositivo" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="">Todos</SelectItem>
+                <SelectItem value="all">Todos</SelectItem>
                 {devices.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
               </SelectContent>
             </Select>
