@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
 import { SupportLinks } from "@/components/support/SupportLinks"
+import { WinBoxProtocolGuide } from "@/components/support/WinBoxProtocolGuide"
 import {
   SUPPORT_EMAIL,
   SUPPORT_WHATSAPP_DISPLAY,
@@ -152,6 +153,8 @@ export function HelpPage() {
           </p>
         </CardContent>
       </Card>
+
+      <WinBoxProtocolGuide />
     </div>
   )
 }
